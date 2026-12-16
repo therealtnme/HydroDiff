@@ -21,11 +21,24 @@ image = pipe("the same street in winter", image=photo, strength=0.6).images[0] #
 frames = pipe("waves rolling onto a beach", num_frames=16).frames[0]          # text -> video (video models)
 frames = pipe("the dog starts to run", image=photo, num_frames=16).frames[0]  # text + image -> video
 export_to_gif(frames, "video.gif")
+
+shots = [
+    {"prompt": "wide shot, a train crosses a snowy valley", "num_frames": 16, "transition": "cut"},
+    {"prompt": "close-up of the conductor, same winter-film palette", "num_frames": 16, "transition": "cut"},
+]
+frames = pipe.generate_storyboard(shots, num_inference_steps=16).frames[0]
+# For long output, stream each bounded shot instead of retaining all frames:
+for i, chunk in enumerate(pipe.iter_storyboard(shots, num_inference_steps=16)):
+    export_to_gif(chunk.frames[0], f"shot_{i}.gif")
 ```
 
 `height` and `width` take any size (rounded to the nearest multiple of one patch), `negative_prompt`, `guidance_scale`,
 `num_inference_steps`, `num_images_per_prompt` and `generator` work as usual, and every sampler option of
 `generate` (`reuse`, `adaptive`, `solver`, `min_token_steps`, ...) can be passed through.
+`generate_storyboard` accepts prompt-per-shot sequences with explicit hard cuts or last-frame-conditioned continuation;
+`iter_storyboard` yields one shot at a time to bound generation memory. This composes clips with current capabilities; it
+does not guarantee identity/style consistency across shots, and last-frame-only continuation can stagnate. The model has
+no audio generation path yet.
 
 What a model can do is fixed by what it was built and trained for, `config.modalities`:
 
@@ -425,7 +438,13 @@ and [LD-Diffusion](https://proceedings.mlr.press/v267/zhang25z.html); for motion
 The [ICCV 2025 noise-schedule study](https://openaccess.thecvf.com/content/ICCV2025/papers/Hang_Improved_Noise_Schedule_for_Diffusion_Training_ICCV_2025_paper.pdf)
 reports gains from concentrating log-SNR samples near zero; the Laplace option is an unverified HydroDiff experiment.
 The [TREAD study](https://openaccess.thecvf.com/content/ICCV2025/papers/Krause_TREAD_Token_Routing_for_Efficient_Architecture-agnostic_Diffusion_Training_ICCV_2025_paper.pdf)
-temporarily routes tokens around layer ranges during training; transfer remains untested here.
+temporarily routes tokens around layer ranges during training; transfer remains untested here. For long video,
+[Long Context Tuning](https://openaccess.thecvf.com/content/ICCV2025/papers/Guo_Long_Context_Tuning_for_Video_Generation_ICCV_2025_paper.pdf)
+trains scene-level multi-shot context, while [LongLive](https://arxiv.org/abs/2509.22622) uses train-long-test-long,
+prompt-aware KV recaching and short windows with persistent frame sinks. [StreamingT2V](https://openaccess.thecvf.com/content/CVPR2025/papers/Henschel_StreamingT2V_Consistent_Dynamic_and_Extendable_Long_Video_Generation_from_Text_CVPR_2025_paper.pdf)
+warns that naïve last-frame chaining can stagnate and adds short/long-term memory. [LTX-2](https://arxiv.org/abs/2601.03233)
+uses separate causal audio/video latents and bidirectional cross-modal attention; this is a research reference, not a
+HydroDiff capability.
 For this code's accelerator APIs see [PyTorch MPS](https://docs.pytorch.org/docs/stable/notes/mps.html) and
 [CUDA allocator limits](https://docs.pytorch.org/docs/stable/generated/torch.cuda.set_per_process_memory_fraction.html),
 [MPS RNG state](https://docs.pytorch.org/docs/stable/generated/torch.mps.get_rng_state.html),

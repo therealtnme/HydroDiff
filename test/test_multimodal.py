@@ -12,7 +12,7 @@ torch.set_num_threads(1)
 
 from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import HydroDiffTokenCache, gather_tokens, patchify, rotary_nd, unpatchify  # noqa: E402
-from hydrodiff.pipeline_hydrodiff import HydroDiffPipeline  # noqa: E402
+from hydrodiff.pipeline_hydrodiff import HydroDiffPipeline, HydroDiffPipelineOutput  # noqa: E402
 
 
 TEXT_DIM, TEXT_LEN = 16, 5
@@ -211,6 +211,38 @@ def test_pipeline_text_image_video_modes():
     assert out.images[0].size == (20, 12)
     out = pipe("move", image=photo, num_frames=3, num_inference_steps=4)
     assert len(out.frames) == 1 and len(out.frames[0]) == 3 and out.frames[0][0].size == (20, 12)
+
+
+def test_storyboard_composes_cuts_and_anchor_continuations(monkeypatch):
+    from PIL import Image
+
+    pipe = HydroDiffPipeline(make(modalities=["image", "video"]), FakeTextEncoder(), FakeTokenizer())
+    calls = []
+
+    def fake_call(prompt, image=None, num_frames=1, output_type="pil", **kwargs):
+        frames = [Image.new("RGB", (8, 8), (len(calls), j, 0)) for j in range(num_frames)]
+        if image is not None:
+            frames[0] = image
+        calls.append(dict(prompt=prompt, image=image, num_frames=num_frames, last=frames[-1]))
+        return HydroDiffPipelineOutput(frames=[frames], compute=len(calls) / 10)
+
+    monkeypatch.setattr(pipe, "__call__", fake_call)
+    out = pipe.generate_storyboard([
+        {"prompt": "wide establishing shot", "num_frames": 3},
+        {"prompt": "close-up", "num_frames": 3, "transition": "continue"},
+        {"prompt": "new location", "num_frames": 2, "transition": "cut"},
+    ])
+    assert len(out.frames[0]) == 7  # anchored frame is dropped because the prior chunk already ended on it
+    assert calls[0]["image"] is None and calls[1]["image"] is calls[0]["last"]
+    assert calls[2]["image"] is None and out.compute == pytest.approx(0.1875)
+    with pytest.raises(ValueError, match="transition"):
+        list(pipe.iter_storyboard([{"prompt": "invalid start", "num_frames": 2, "transition": "continue"}]))
+    actual = HydroDiffPipeline(make(modalities=["image", "video"]), FakeTextEncoder(), FakeTokenizer())
+    generated = actual.generate_storyboard([
+        {"prompt": "wide shot", "num_frames": 2},
+        {"prompt": "close-up", "num_frames": 2, "transition": "continue"},
+    ], num_inference_steps=4, generator=torch.Generator().manual_seed(4), min_token_steps=0)
+    assert len(generated.frames[0]) == 3 and all(frame.size == (16, 16) for frame in generated.frames[0])
 
 
 def test_stream_counts_bytes_and_stops_before_the_budget(tmp_path):
