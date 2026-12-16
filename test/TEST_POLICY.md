@@ -1,6 +1,6 @@
 # Test integrity policy
 
-Tests are evidence, not a green-check target. A small AST guard in `test/test_integrity.py` rejects empty test bodies and literal boolean assertions; it is only a basic tripwire. Use this checklist for every new or changed test:
+Tests are evidence, not a green-check target. A small AST guard in `test/test_integrity.py` rejects empty test bodies and constant assertions (including `assert 1 == 1`); it is only a basic tripwire. Use this checklist for every new or changed test:
 
 1. Name the behavior or defect it covers. Assert an observable contract that matters to users or training/inference correctness.
 2. Show the test is sensitive: inject a plausible regression and confirm this exact test fails, or compare against an independent oracle or explicit negative control. Record the mutation/control and failing test in the change notes.
