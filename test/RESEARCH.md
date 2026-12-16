@@ -6,7 +6,7 @@ This file records what was tried, what was measured, and what was kept or droppe
 
 * Data: CIFAR-10, 32x32, class-conditional (50,000 training images; the first 1,000 test images for validation).
 * Model: `hydrodiff-s` (width 192, 6 blocks, 3 heads, 4x4 patches = 64 tokens, 3.07M parameters) unless stated.
-* Training: 4,000 steps at batch 64 (about 5 epochs), Muon + AdamW, warmup-stable-decay schedule, EMA 0.999, one CPU
+* Training: 4,000 steps at batch 64 (about 5 epochs), Muon + AdamW, warmup-stable-decay schedule, EMA 0.999, one
   thread per run, four runs in parallel. This is a very short budget: the numbers compare ideas against each other and
   are far from what the architecture reaches with a full training run.
 * Validation (`test/validate.py`): fixed images, noise and noise levels for every checkpoint.
@@ -16,7 +16,7 @@ This file records what was tried, what was measured, and what was kept or droppe
 * Sampling quality (`test/evaluate.py`): FID of generated samples against 10,000 training images (InceptionV3 pool
   features). With fewer than 50,000 samples FID is biased upwards, so numbers are only compared at the same sample count.
 * Speed: `compute` is the number of token evaluations divided by `steps * tokens` (what a dense sampler spends);
-  `ms / image` is the measured CPU wall-clock time.
+  `ms / image` is measured wall-clock time (hardware details omitted).
 
 FID noise: the same setting with a different sampling seed moved by 0.6-1.2 FID at 2,000 samples (51.99 / 51.36,
 51.96 / 51.05, 49.27 / 48.09, 53.76 / 52.71). Every setting uses the same starting noise for the same seed, so
@@ -47,7 +47,7 @@ The user's three hypotheses, as measured:
    noise. What remains is a compute saving at equal quality.
 2. *Binary masks improve speed by not computing what does not need computing.* Yes - only the active tokens are
    gathered and run, so the saving is real (19% wall-clock at the default 16 steps, about 40% at 32 steps with
-   `reuse`), as long as the work per step is large enough (batches, not a single tiny image on a CPU).
+   `reuse`), as long as the work per step is large enough (batches, not a single tiny image).
 3. *A mixture of experts improves speed and accuracy.* Not at this scale: no gain at equal active compute, and
    slower training and single-image latency.
 
@@ -172,7 +172,7 @@ It needs enough steps to work with. At 16 steps it costs quality instead: `nohet
 0.66) against 50.79 dense, and base, `reuse=0.25` gives 53.04 (compute 0.76) against 51.03 for the noise mask alone
 (0.89) - no better than simply taking fewer steps.
 
-(`ms / image` was measured with four evaluations sharing the CPU, one thread each; it tracks `compute` closely.)
+(`ms / image` was measured with four evaluations sharing the test host, one thread each; it tracks `compute` closely.)
 
 ## 4. Fresh noise per token (`churn`) - dropped
 
@@ -201,8 +201,8 @@ better partner for the masks - so `dpm2m` became the default; use `euler` for br
 ## 6. Mixture-of-experts denoiser
 
 All four models have the same active parameters per token: the MoE layers (blocks 1-5) hold one shared expert of 256
-and eight routed experts of 256 with one active, against one dense MLP of 512. Sampling speed was measured alone on the
-machine (4 threads); FID with DPM-Solver, 32 steps, 2,000 samples.
+and eight routed experts of 256 with one active, against one dense MLP of 512. Sampling speed was measured alone
+(4 threads; hardware details omitted); FID with DPM-Solver, 32 steps, 2,000 samples.
 
 | Model | Params | Train img/s | v_uniform | v_mixed | FID dense | FID noise mask | ms / image (batch 250) dense / mask | Latency, batch 1 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -214,7 +214,7 @@ machine (4 threads); FID with DPM-Solver, 32 steps, 2,000 samples.
 At equal active compute the experts do not make the model more accurate at this scale - the validation losses are
 within 0.3% of each other and the FID differences are inconsistent between the two samplers (noise-level routing is
 best with the dense sampler and level with the others under the noise mask). They do not make it faster either:
-training is 30% slower (expert dispatch on a CPU), batch sampling costs the same, and per-token routing makes
+training is 30% slower (expert dispatch overhead), batch sampling costs the same, and per-token routing makes
 single-image latency 57% worse, because every expert is a separate small matrix product. Noise-level and image routing
 keep the latency of the dense model, since at batch 1 nearly every token goes to the same expert in a step.
 
@@ -270,7 +270,7 @@ images (0.15) protects the dense sampler almost completely; `hetero_start` (abov
 
 ### Measured speed (hs25)
 
-Alone on the machine, 4 CPU threads, two repeats (the spread between repeats is up to 15%):
+Alone, 4 threads, two repeats (hardware details omitted; the spread between repeats is up to 15%):
 
 | Sampler | FID | Compute | ms / image, batch 250 | ms / image, batch 1 |
 | --- | --- | --- | --- | --- |
@@ -284,7 +284,7 @@ Alone on the machine, 4 CPU threads, two repeats (the spread between repeats is 
 
 When images are generated in batches, wall-clock time follows the compute: the two masks together make 32-step
 sampling 2x faster and better than the dense sampler (49.61 against 50.80), and they reach better quality than dense
-16-step sampling (51.00) in about the same time. For a single image they do not help: a 64-token step on a CPU is
+16-step sampling (51.00) in about the same time. For a single image they do not help: a 64-token step is
 dominated by fixed per-step costs, so only the number of steps matters, and the masks' bookkeeping (ranking, gather,
 scatter) is not free. The masks pay off when the work per step is large - batches, larger images, more tokens.
 
@@ -429,7 +429,7 @@ FID with 2,000 samples (two seeds where given):
 | DPM-Solver, `reuse=0.5`, 32 steps | 42.06 | 0.64 |
 | DPM-Solver, noise mask + `reuse=0.25`, 16 steps (before the `reuse` floor) | 43.79 | 0.77 |
 
-Speed alone on the machine (4 threads, batch 250, two repeats):
+Speed alone (4 threads, batch 250, two repeats; hardware details omitted):
 
 | DPM-Solver sampler | ms / image | Compute |
 | --- | --- | --- |
@@ -453,7 +453,7 @@ What this settles:
 * **The step count is the bigger lever on this bench.** Dense DPM-Solver with 12 steps is as good as anything
   measured, in about the same time as the default sampler. The masks save compute at a given step count; they do not
   move the quality-per-compute frontier past "use a good solver and few steps" here. They matter where many steps
-  are needed - larger images, harder data, higher quality - which this CPU bench cannot reach.
+  are needed - larger images, harder data, higher quality - which this bench cannot reach.
 
 ## 11. Default share of mixed images: `hetero_prob=0.25`
 
@@ -482,7 +482,7 @@ seeds (40.69 / 39.53 against 41.04 / 39.94) for 16% less compute, and the noise 
 (39.96 at compute 0.71) is within noise of the best dense result of any model (nohetero, 39.63 / 38.78) for 29% less
 compute. `hetero_prob=0.25` is the default from here on.
 
-The default sampler on this model (FID, 2,000 samples; speed alone on the sub-agent's 4-thread CPU, batches of 250):
+The default sampler on this model (FID, 2,000 samples; speed alone, batches of 250; hardware details omitted):
 
 | DPM-Solver | FID | Compute | ms / image |
 | --- | --- | --- | --- |
@@ -608,13 +608,13 @@ Patch size, at 4,000 steps (a separate pair of runs; FID is higher at this train
 * The EMA row is the run in which the extra EMAs were capped by a shared warmup (fixed in `train.py`); it compares
   0.999 with 0.99925 only.
 
-## 14. Text-to-image on streamed COCO photos (one epoch, CPU)
+## 14. Text-to-image on streamed COCO photos (one epoch)
 
 Setting: one pass over COCO captions (`Multimodal-Fatima/COCO_captions_train`) streamed from the Hub with
 `test/train_stream.py`, photos at full size (longest side 640 pixels, no crop), frozen CLIP ViT-B/32 text encoder,
-`hydrodiff-s` with `patch_size=32` in pixel space. The machine is an Intel i7-3770 (4 cores, no AVX2, so PyTorch runs
-its generic CPU kernels) with no usable GPU. The A/B runs below each train on the same first 960 images (one 165 MB
-parquet row group, 32 more images held out for validation) and run two at a time with 2 threads each. Validation
+`hydrodiff-s` with `patch_size=32` in pixel space (hardware details omitted). The A/B runs below each train on the
+same first 960 images (one 165 MB parquet row group, 32 more images held out for validation) and run two at a time
+with 2 threads each. Validation
 loss is on fixed held-out images, noise and noise levels (EMA weights).
 
 ### Rules for keeping a change
@@ -626,8 +626,8 @@ costs accuracy is kept only if nothing else can win it back.
 
 | Measurement | Result | Decision |
 | --- | --- | --- |
-| TAESD latent space (tiny SD autoencoder) | encode 2.2-2.9 s and decode 2.9 s per 640x480 photo on this CPU, more than the whole training step (0.43-0.59 s) | pixel space with 32x32 patches: no autoencoder to run, store or load |
-| bf16 autocast | 14 times slower (6.0 s against 0.43 s per image): no native bf16 on this CPU | fp32 |
+| TAESD latent space (tiny SD autoencoder) | encode 2.2-2.9 s and decode 2.9 s per 640x480 photo in this run, more than the whole training step (0.43-0.59 s) | pixel space with 32x32 patches: no autoencoder to run, store or load |
+| bf16 autocast | 14 times slower (6.0 s against 0.43 s per image) in this run | fp32 |
 | threads | 2 threads 0.445 s, 4 threads 0.427 s, 8 threads 0.412 s per image (memory-bound) | 2 threads per A/B run, two runs at a time |
 | `torch.compile` | needs a C++ compiler, none installed | not used |
 | streaming memory | `datasets` streaming: 3.2 GB per process and growing; row-group reader with range requests: about 2 GB peak | row-group reader (also counts every downloaded byte) |
@@ -716,7 +716,7 @@ the prompt, so even a perfect model stays above 1 against this per-photo oracle.
 stage (17.06 against 17.66 without, for 1.7 times the time per image), but the CIFAR-10 result for guidance is from
 far longer training, so the default stays. The prompt now sets colours and coarse layout, but prompt ranking is
 still at chance and the CLIP score below that of a flat mean-colour image: one epoch of 4,950 photos is far from
-enough for a model that generates objects. The next levers, in order of expected value per CPU hour, are more images
+enough for a model that generates objects. The next levers, in order of expected value per training hour, are more images
 (each one still lowers the high-noise error), then a larger model once there are enough images to use it.
 
 ![One-step estimates of noised COCO test photos from the shift-1 run: real, then noisy and estimated at t = 0.3, 0.6, 0.9 and 1](figures/coco_denoise.png)
@@ -724,7 +724,7 @@ enough for a model that generates objects. The next levers, in order of expected
 ## 15. More streamed photos: fine-tuning the one-epoch model
 
 Nothing is stored: photos are streamed into memory, trained on once and dropped, so the amount of data is limited only
-by training time. The question becomes what gives the most per CPU hour. Every run below fine-tunes the section-14
+by training time. The question becomes what gives the most per training hour. Every run below fine-tunes the section-14
 model (`runs/coco/state.pt`) on the COCO rows after the ones it read, so each photo is still seen once (one epoch), and
 keeps its 32 held-out validation photos. `--init` loads the weights, EMA and optimizer moments; `--minutes` stops at a
 wall-clock budget. The A/B runs had 25 minutes each, two at a time on 2 threads.
@@ -785,7 +785,7 @@ Guidance helps again (18.31 against 18.10). Prompts now set the colour scheme cl
 orange pizza) and the patches look like photo texture, but the images still have no objects, the patches do not join
 up, the CLIP score is still below a flat mean-colour image (19.23) and prompt ranking is at chance. Generation took
 3.1 s per 640x480 image at 16 steps with guidance, 1.9 s without (the same compute as before, 0.87 of a dense
-sampler; this machine was slower at the time than in section 14).
+sampler; the measured speed differed from section 14).
 
 ![Fine-tuned model, same prompts and seed as the section-14 figure](figures/coco_ft_samples.png)
 

@@ -74,10 +74,10 @@ frame (each side is scaled to the nearest multiple of 32 pixels). `evaluate_text
 separate CLIP model: the CLIP score, and how often an image's own prompt ranks first (top-1) or in the top 5 of all
 prompts, against real photos and a flat mean-colour image as references. Its test photos are streamed into memory too.
 
-### What one epoch under 1 GB on a CPU gives
+### What one epoch under 1 GB of streamed data gives
 
 One pass over 4,950 COCO photos (796 MB downloaded, 32 more held out), `hydrodiff-s` (5.2M parameters) with the
-defaults of `train_stream.py`, 67 minutes on an Intel i7-3770 (4 cores, no AVX2, no usable GPU). Prompt following on
+defaults of `train_stream.py`, 67 minutes elapsed. Prompt following on
 32 COCO test captions ([`test/RESEARCH.md`](test/RESEARCH.md), section 14):
 
 | | CLIP score | Prompt ranked first among 32 | s / image (16 steps) |
@@ -99,13 +99,13 @@ What was measured to get here (each kept only if it paid for itself, section 14)
 
 | Change | Effect | Status |
 | --- | --- | --- |
-| Pixel space instead of the TAESD latent autoencoder | the autoencoder alone took 2.2-2.9 s to encode and 2.9 s to decode a photo on this CPU, more than a training step | pixels, `patch_size=32` |
+| Pixel space instead of the TAESD latent autoencoder | the autoencoder alone took 2.2-2.9 s to encode and 2.9 s to decode a photo in the measured run, more than a training step | pixels, `patch_size=32` |
 | JiT bottleneck patch embedding (`patch_embed_dim=128`) | 14% lower validation loss, 6% fewer parameters, same speed | default |
 | Batch 2 instead of 8 | 11% lower validation loss from the same images; better and faster than a twice-as-large model | default |
 | `time_shift=3` + `terminal_prob=0.1` (new) | 25% lower clean-image error at noise level 0.9-0.95, where layout is made; CLIP 17.1 against 15.6 | default |
 | fp16 weights on disk | half the storage (134 MB for the whole pipeline), images differ by 0.12 of an 8-bit level | default for saved pipelines |
 | Row-group streaming with range requests | about 2 GB peak memory instead of 3.2 GB and growing, and an exact count of downloaded bytes | default |
-| `hydrodiff-b`, bf16, 8 threads | 1.75x slower for 6%; 14x slower; no faster than 2-4 threads | dropped |
+| `hydrodiff-b`, bf16, multithreaded | 1.75x slower for 6%; 14x slower; no faster than lower thread counts | dropped |
 
 ### Fine-tuned on 13,091 more streamed photos
 
@@ -129,11 +129,11 @@ not yet useful.
 | Dynamic resolution (`time_shift_base_tokens=300`) | free; level on CLIP at 320x256 and 1024x768 (model too weak to tell) | default for new models |
 | Masked training (50% of tokens, MaskDiT) | only 1.23x faster per photo, worse on every measure | dropped |
 | Batch 4 / 8 | 1.1x / 1.34x faster per photo, no better; worse at high noise | batch 2 kept |
-| REPA alignment to CLIP vision | about 4x the cost of a training step on this CPU | not run |
+| REPA alignment to CLIP vision | about 4x the cost of a training step in the measured run | not run |
 
 ## Results
 
-Every idea was measured on CIFAR-10 (32x32, class-conditional) with the 3M-parameter `hydrodiff-s`, trained on CPUs for 4,000 and 12,000 steps. Quality is FID against 10,000 training images; compute is the number of token evaluations relative to a dense sampler with the same steps. All tables are in [`test/RESEARCH.md`](test/RESEARCH.md).
+Every idea was measured on CIFAR-10 (32x32, class-conditional) with the 3M-parameter `hydrodiff-s`, trained for 4,000 and 12,000 steps. Quality is FID against 10,000 training images; compute is the number of token evaluations relative to a dense sampler with the same steps. All tables are in [`test/RESEARCH.md`](test/RESEARCH.md).
 
 | Idea | What was measured | Status |
 | ---- | ----------------- | ------ |
@@ -149,7 +149,7 @@ Every idea was measured on CIFAR-10 (32x32, class-conditional) with the 3M-param
 
 ### Final model
 
-`hydrodiff-s` with the default configuration, trained for 12,000 steps (DPM-Solver; FID with 2,000 samples on two sampling seeds; speed measured alone on a 4-thread CPU, batches of 250):
+`hydrodiff-s` with the default configuration, trained for 12,000 steps (DPM-Solver; FID with 2,000 samples on two sampling seeds; speed measured alone, batches of 250):
 
 | Sampler (DPM-Solver) | FID | Compute | ms / image |
 | -------------------- | --- | ------- | ---------- |
@@ -184,8 +184,8 @@ The default sampler is 0.5 FID better than the dense sampler on both seeds and 1
 
 Two limits matter for the speed claims:
 
-* On this bench every sampler reaches its best quality at 12-16 steps. The masks save compute at a given step count; they do not beat simply using a good solver with few steps (dense DPM-Solver with 12 steps is as good and as fast as the default sampler). They pay off where many steps are needed - larger images, harder data - which this CPU bench cannot reach.
-* The savings are real wall-clock savings when images are generated in batches (the compute per step is large). For a single 32x32 image on a CPU, each step is dominated by fixed costs, and the masks do not reduce latency.
+* On this bench every sampler reaches its best quality at 12-16 steps. The masks save compute at a given step count; they do not beat simply using a good solver with few steps (dense DPM-Solver with 12 steps is as good and as fast as the default sampler). They pay off where many steps are needed - larger images, harder data - which this small-image bench cannot reach.
+* The savings are real wall-clock savings when images are generated in batches (the compute per step is large). For a single 32x32 image, each step is dominated by fixed costs, and the masks do not reduce latency.
 
 ## Features
 
@@ -278,7 +278,7 @@ The MLPs can be fine-grained mixtures of experts with one always-on shared exper
 
 Because the update mask removes tokens before the blocks run, the experts only process the tokens that are active in the step.
 
-At the scale tested (3M active parameters, CPU), the experts gave no measurable gain in accuracy or speed at equal active compute, and per-token routing makes single-image latency 57% worse. Dense MLPs (`num_experts=0`) are therefore the default; `time` routing (no router, no balancing, no latency cost) is the mode to try first at a larger scale.
+At the scale tested (3M active parameters), the experts gave no measurable gain in accuracy or speed at equal active compute, and per-token routing makes single-image latency 57% worse. Dense MLPs (`num_experts=0`) are therefore the default; `time` routing (no router, no balancing, no latency cost) is the mode to try first at a larger scale.
 
 ### Samplers
 
