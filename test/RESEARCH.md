@@ -4,7 +4,7 @@ This file records what was tried, what was measured, and what was kept or droppe
 
 Pareto result ingestion now requires compute metadata to be present, finite, and non-negative. Focused tests cover null, NaN, infinity, and negative values. This closes a tooling correctness gap; it is not evidence of a model quality or speed gain.
 
-Conditioning-cache screening: same random-initialized 2-layer, 64-wide text-conditioned model, 16×16 image, 16 steps, one CPU thread, fixed prompt/seed; 2 warmups then 5 alternating timed runs per setting. Cached and uncached outputs were bitwise equal. Median latency was 7.954 ms cached vs 9.298 ms uncached (14.5% lower; five samples per setting). Retain the existing default-on cache. This tiny CPU screening can be dominated by fixed overhead and does not establish speed on a trained checkpoint, accelerator, batch, or larger image/video; test those before claiming general gains.
+Conditioning-cache screening: same random-initialized 2-layer, 64-wide text-conditioned model, 16×16 image, 16 steps, fixed prompt/seed; 2 warmups then 5 alternating timed runs per setting. Cached and uncached outputs were bitwise equal. CPU (one thread): median 7.954 ms cached vs 9.298 ms uncached (14.5% lower). MPS: 37.035 ms vs 46.422 ms (20.2% lower; synchronized). Retain the existing default-on cache. These tiny-model measurements can be dominated by fixed overhead and do not establish speed on a trained checkpoint, larger image/video, or batch; test those before claiming general gains. CUDA and XPU were unavailable.
 
 ## Pareto measurement and new hypotheses (2026-12-15)
 
