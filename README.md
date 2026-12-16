@@ -264,6 +264,10 @@ After the noise mask, the model **predicts the update mask**: which tokens need 
 
 The update mask is **not** applied by running the denoiser on every token and restoring the masked tokens afterwards. HydroDiff gathers only the tokens in the update mask and runs the transformer on those tokens only:
 
+At inference, `HydroDiffTokenCache` also reuses the unchanged prompt embedding, per-layer prompt keys/values, and rotary
+angles across denoising steps. A changed prompt or dtype invalidates prompt caches. Exact-output, prompt-invalidation,
+and CFG reuse tests pass; end-to-end latency gain is not yet measured ([details](test/RESEARCH.md)).
+
 ```text
 All tokens
      │
@@ -385,13 +389,35 @@ can be loaded through the standard Auto API.
 `test/train.py` defaults to one complete shuffled epoch (including the final partial batch). Training stops at an epoch
 boundary unless the user explicitly chooses `--steps` or `--minutes`; these options are mutually exclusive. The streamed
 trainer also defaults to one dataset pass and has no time, image-count, or byte cap unless a cap is explicitly supplied.
-Training and evaluation commands cap CPU threads and PyTorch accelerator allocations at half the resources available
-to the process. `train_stream.py` also limits its image buffer to half of detected free host memory, with the image
-count as a second cap. These resource-sharing safeguards do not end or shorten training. `sampler_study.py` starts one
-worker by default and divides the cap across workers if increased.
+Training and evaluation commands select CUDA, MPS, XPU, or CPU with `--device auto|cpu|cuda|mps|xpu` (`auto` prefers
+CUDA, then MPS, XPU, CPU). Datasets stay in host memory and only active batches move to the accelerator. They cap CPU
+threads and supported PyTorch accelerator allocations at half the resources available to the process.
+`train_stream.py` also limits its image buffer to half of detected free host memory, with image count as a second cap.
+These resource-sharing safeguards do not end or shorten training. `sampler_study.py` starts one worker by default and
+divides the cap across workers if increased. The accelerator path uses standard PyTorch device APIs; actual speed and
+support still depend on installed PyTorch/backend versions.
 Set `HYDRODIFF_RESOURCE_FRACTION` below `0.5` for a smaller budget. PyTorch's accelerator limit applies to its caching
 allocator; it is not a complete operating-system memory limit. Python callers can apply the policy before model load:
 `from hydrodiff.resources import configure_torch_resources; configure_torch_resources(torch)`.
+
+## Research sources
+
+HydroDiff measurements and negative results are in [test/RESEARCH.md](test/RESEARCH.md); external results below are
+reported by their authors and are not HydroDiff results. [RAD](https://arxiv.org/abs/2611.38485) feeds learned semantic
+latents back into denoising; [REPA](https://proceedings.iclr.cc/paper_files/paper/2025/hash/d9e42b4d7163931f3689d6d6fbaa11d0-Abstract-Conference.html)
+aligns denoiser features; [Uni-DAD](https://arxiv.org/abs/2511.18281) combines teacher distillation and few-shot
+adaptation; [LogCD](https://openaccess.thecvf.com/content/CVPR2026/papers/Xie_LogCD_Local-to-global_Consistency_Distillation_for_Few-step_Image_Generation_CVPR_2026_paper.pdf)
+distills to few-step sampling; [Fresco](https://arxiv.org/abs/2601.07462) studies progressive-resolution inference;
+[Qwen-Image-2.1](https://arxiv.org/abs/2612.18943) studies multi-task post-training, distillation, and reference caching.
+Current product references include the [MiniMax H3-Image release](https://www.minimax.io/blog/minimax-h3-image) and
+[Ideogram 4.6 Dev card](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev); vendor/model-card claims are not matched benchmarks.
+For data selection see [D²C](https://openaccess.thecvf.com/content/CVPR2026/papers/Huang_Accelerating_Diffusion_Model_Training_under_Minimal_Budgets_A_Condensation-Based_Perspective_CVPR_2026_paper.pdf)
+and [LD-Diffusion](https://proceedings.mlr.press/v267/zhang25z.html); for motion-aware video ideas see
+[VideoJAM](https://arxiv.org/abs/2502.02492) and the [LTX-2 report](https://arxiv.org/abs/2601.03233).
+For this code's accelerator APIs see [PyTorch MPS](https://docs.pytorch.org/docs/stable/notes/mps.html) and
+[CUDA allocator limits](https://docs.pytorch.org/docs/stable/generated/torch.cuda.set_per_process_memory_fraction.html).
+The separate [Hydrogen model](https://github.com/therealtnme/Hydrogen_v0.5) contains GQA, bounded cache, and local
+convolution experiments; transfer ideas only after matched HydroDiff tests.
 
 ```bash
 bash test/setup_bench.sh                       # packages, CIFAR-10 as .npz, InceptionV3 weights for FID

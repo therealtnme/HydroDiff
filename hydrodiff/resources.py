@@ -26,6 +26,24 @@ class WorkerBudget:
     fraction_per_worker: float
 
 
+def select_device(torch, requested: str = "auto"):
+    """Choose an explicitly requested backend or prefer CUDA, then MPS, then CPU."""
+    choices = {"cpu": True}
+    choices["cuda"] = bool(getattr(torch, "cuda", None) is not None and torch.cuda.is_available())
+    choices["mps"] = bool(
+        getattr(getattr(torch, "backends", None), "mps", None) is not None
+        and torch.backends.mps.is_available()
+    )
+    choices["xpu"] = bool(getattr(torch, "xpu", None) is not None and torch.xpu.is_available())
+    if requested == "auto":
+        requested = next((name for name in ("cuda", "mps", "xpu", "cpu") if choices[name]), "cpu")
+    if requested not in choices:
+        raise ValueError("device must be auto, cpu, cuda, mps, or xpu")
+    if not choices[requested]:
+        raise RuntimeError(f"requested device {requested!r} is unavailable")
+    return torch.device(requested)
+
+
 def resource_fraction(value: float | None = None) -> float:
     """Return the requested budget, never above the user's half-device cap."""
     if value is None:

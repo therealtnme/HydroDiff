@@ -21,7 +21,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import patchify  # noqa: E402
-from hydrodiff.resources import configure_torch_resources  # noqa: E402
+from hydrodiff.resources import configure_torch_resources, select_device  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from train import load_images, to_model_range  # noqa: E402
@@ -33,6 +33,7 @@ BANDS = [(0.0, 0.1), (0.1, 0.3), (0.3, 0.6), (0.6, 1.0)]
 def metrics(model, images, labels, seed=1234, batch=250, max_rate=2.0):
     model.eval()
     cfg = model.config
+    device = next(model.parameters()).device
     n = cfg.num_patches
     sums = {}
 
@@ -42,14 +43,14 @@ def metrics(model, images, labels, seed=1234, batch=250, max_rate=2.0):
 
     g = torch.Generator().manual_seed(seed)
     for i in range(0, len(images), batch):
-        x = to_model_range(images[i : i + batch])
-        lab = labels[i : i + batch]
+        x = to_model_range(images[i : i + batch]).to(device)
+        lab = labels[i : i + batch].to(device)
         b = x.shape[0]
         x0 = patchify(x, cfg.patch_size)
-        noise = torch.randn(b, n, cfg.patch_dim, generator=g)
-        levels = ((torch.arange(b) + torch.rand(b, generator=g)) / b)[:, None]
+        noise = torch.randn(b, n, cfg.patch_dim, generator=g).to(device)
+        levels = ((torch.arange(b) + torch.rand(b, generator=g)) / b)[:, None].to(device)
         uniform = levels.expand(b, n)
-        rate = 1 + (max_rate - 1) * torch.rand(b, n, generator=g)
+        rate = 1 + (max_rate - 1) * torch.rand(b, n, generator=g).to(device)
         mixed = (1 - (1 - levels) * rate).clamp(0, 1)
         out = model(x, lab, timesteps=uniform, noise=noise)
         add("v_uniform", out.denoise_loss.item(), b)
@@ -71,12 +72,14 @@ def main():
     ap.add_argument("--val-data", default="/home/user/data/cifar10_test.npz")
     ap.add_argument("--val-size", type=int, default=1000)
     ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
+    ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps, or xpu")
     args = ap.parse_args()
     configure_torch_resources(torch, args.threads)
+    device = select_device(torch, args.device)
     images, labels = load_images(args.val_data)
     images, labels = images[: args.val_size], labels[: args.val_size]
     for ckpt in args.ckpts:
-        model = HydroDiffForImageGeneration.from_pretrained(ckpt)
+        model = HydroDiffForImageGeneration.from_pretrained(ckpt).to(device)
         print(json.dumps({"ckpt": ckpt, **metrics(model, images, labels)}), flush=True)
 
 

@@ -136,6 +136,25 @@ class HydroDiffTokenCache:
         self.keys: dict[int, torch.Tensor] = {}
         self.values: dict[int, torch.Tensor] = {}
         self.router_inputs: dict[int, torch.Tensor] = {}
+        self.condition_signature = None
+        self.condition_source: torch.Tensor | None = None
+        self.text_states: torch.Tensor | None = None
+        self.text_keys: dict[int, torch.Tensor] = {}
+        self.text_values: dict[int, torch.Tensor] = {}
+        self.rotary: dict[tuple, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def prepare_condition(self, signature, source: torch.Tensor):
+        """Clear exact, inference-only text caches if the prompt or its projection dtype changes."""
+        if signature != self.condition_signature:
+            self.condition_signature = signature
+            self.condition_source = source  # retain identity so allocator reuse cannot impersonate the old prompt
+            self.text_states = None
+            self.text_keys.clear()
+            self.text_values.clear()
+
+    def update_text_kv(self, layer_idx: int, keys: torch.Tensor, values: torch.Tensor):
+        self.text_keys[layer_idx], self.text_values[layer_idx] = keys, values
+        return keys, values
 
     def update(self, layer_idx: int, keys: torch.Tensor, values: torch.Tensor, index: torch.Tensor | None):
         if index is None or layer_idx not in self.keys:
@@ -182,8 +201,16 @@ class HydroDiffAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(self.layer_idx, k, v, index)
         if self.text_kv_proj is not None and text_states is not None:
-            tk, tv = self.text_kv_proj(text_states).view(b, -1, 2, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
-            k, v = torch.cat([k, self.k_norm(tk)], dim=2), torch.cat([v, tv], dim=2)
+            cacheable = cache is not None and not self.training and not torch.is_grad_enabled()
+            cached = cacheable and self.layer_idx in cache.text_keys
+            if cached:
+                tk, tv = cache.text_keys[self.layer_idx], cache.text_values[self.layer_idx]
+            else:
+                tk, tv = self.text_kv_proj(text_states).view(b, -1, 2, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
+                tk = self.k_norm(tk)
+                if cacheable:
+                    tk, tv = cache.update_text_kv(self.layer_idx, tk, tv)
+            k, v = torch.cat([k, tk], dim=2), torch.cat([v, tv], dim=2)
         out = F.scaled_dot_product_attention(q, k, v)
         return self.o_proj(out.transpose(1, 2).reshape(b, a, d))
 
@@ -443,7 +470,16 @@ class HydroDiffModel(HydroDiffPreTrainedModel):
         """
         if grid is None:
             grid = (1, self.config.patches_per_side, self.config.patches_per_side)
-        cos, sin = rotary_nd(self.config, tuple(grid), noisy_tokens.device)
+        cacheable = cache is not None and not self.training and not torch.is_grad_enabled()
+        rotary_key = (tuple(grid), str(noisy_tokens.device), noisy_tokens.dtype, self.config.rope_theta,
+                      self.config.head_dim, self.config.supports_video)
+        cached_rotary = cache.rotary.get(rotary_key) if cacheable else None
+        if cached_rotary is None:
+            cos, sin = rotary_nd(self.config, tuple(grid), noisy_tokens.device)
+            if cacheable:
+                cache.rotary[rotary_key] = (cos, sin)
+        else:
+            cos, sin = cached_rotary
         if index is not None:
             cos, sin = cos[index], sin[index]
         cos, sin = cos.unsqueeze(-3).to(noisy_tokens.dtype), sin.unsqueeze(-3).to(noisy_tokens.dtype)
@@ -452,7 +488,19 @@ class HydroDiffModel(HydroDiffPreTrainedModel):
             b = noisy_tokens.shape[0]
             if text is None:
                 text, text_pool = self.null_text.expand(b, -1, -1), self.null_text_pool.expand(b, -1)
-            text_states = self.text_embed(text.to(noisy_tokens.dtype))
+            if cacheable:
+                try:
+                    version = text._version
+                except RuntimeError:  # inference tensors intentionally have no version counter
+                    version = None
+                signature = (id(text), version, tuple(text.shape), tuple(text.stride()),
+                             str(text.device), text.dtype, noisy_tokens.dtype)
+                cache.prepare_condition(signature, text)
+                text_states = cache.text_states
+            if text_states is None:
+                text_states = self.text_embed(text.to(noisy_tokens.dtype))
+                if cacheable:
+                    cache.text_states = text_states
         modulation, (final_shift, final_scale) = self.conditioning(timesteps, labels, text_pool)
         hidden_states = self.patch_embed(noisy_tokens)
         if self.self_cond_embed is not None and self_cond is not None:
@@ -629,8 +677,11 @@ class HydroDiffForImageGeneration(HydroDiffPreTrainedModel):
             return self.velocity(out.prediction, x, t), out.log_error
         if guide_model is None and not skip_layers:  # plain classifier-free guidance: one batched pass
             both = lambda z: None if z is None else torch.cat([z, z])  # noqa: E731
-            pair = lambda p, q: None if p is None else torch.cat([p, q])  # noqa: E731
-            joint = {k: pair(pos[k], neg[k]) for k in pos}
+            joint = cond.get("joint")
+            if joint is None:
+                pair = lambda p, q: None if p is None else torch.cat([p, q])  # noqa: E731
+                joint = {k: pair(pos[k], neg[k]) for k in pos}
+                cond["joint"] = joint
             out = run(self, both(x), both(t), joint, both(index), caches[0], self_cond=both(self_cond))
             v, v_ref = self.velocity(out.prediction, both(x), both(t)).chunk(2)
             log_error = out.log_error.chunk(2)[0]

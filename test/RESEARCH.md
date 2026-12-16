@@ -884,3 +884,35 @@ representation head (teacher aligned vs internal) before considering larger arch
 describes task-specific post-training followed by on-policy distillation and reference KV caching; HydroDiff already
 caches clean context K/V, so inspect current paths before optimizing it. These reports are hypotheses only until matched
 HydroDiff ablations. [RAD](https://arxiv.org/abs/2611.38485) [Qwen-Image-2.1](https://arxiv.org/abs/2612.18943)
+
+### External review audit and Hydrogen feature transfer (2026-12-15)
+
+Two outside reviews flagged real gaps and speculative avenues. Confirmed: training/evaluation were CPU-only; the CLI now
+has explicit device selection and moves only active batches. A tiny forward/backward on the selected accelerator passed;
+no large run was launched. Inference now caches exact prompt embeddings, per-layer prompt K/V, and rotary angles. A new
+test checks exact same-prompt outputs, prompt-change invalidation, and single projection under CFG. It first found that
+inference tensors lack version counters; signatures now retain tensor identity and use version when available. This
+proves correctness/reuse, not end-to-end speed; next benchmark latency and peak memory against a no-cache control.
+
+The other ideas are conditional, not immediate fixes. LoRA/few-shot adaptation and Uni-DAD/LogCD distillation need a
+useful pretrained teacher; HydroDiff's current checkpoint is not a useful image generator. Uni-DAD's method uses
+source/target teachers, distribution matching, and a multi-head GAN, so it is not a lightweight from-scratch recipe.
+HierarchicalPrune's INT4 gains are on much larger diffusion models and combine pruning, distillation, and quantization;
+quantization on this 5M model is not expected to fix its semantic failure. Progressive-resolution methods report large
+results on pretrained FLUX/video systems; HydroDiff has variable-resolution tokens, but no proven mid-trajectory
+resolution transfer. Keep these as future, teacher/checkpoint-dependent experiments. [Uni-DAD](https://arxiv.org/abs/2511.18281)
+[LogCD](https://openaccess.thecvf.com/content/CVPR2026/papers/Xie_LogCD_Local-to-global_Consistency_Distillation_for_Few-step_Image_Generation_CVPR_2026_paper.pdf)
+[HierarchicalPrune](https://arxiv.org/abs/2508.04663) [Fresco](https://arxiv.org/abs/2601.07462)
+
+Hydrogen_v0.5 was inspected from its public main branch. Its model code contains grouped-query attention, causal local
+convolutions, and cache eviction; config comments describe session/novelty learning. The repo has no benchmark
+log/tests sufficient to independently validate those claims. Transfer candidates: GQA may cut K/V projection and cache
+memory for long video, but test backend support and matched quality; local spatial/temporal convolution may add useful
+inductive bias, but its 1D causal convolution is not a direct image/video substitute. Do not transfer test-time weight
+updates or eviction guarantees: image generation has no corresponding forget-gate bound or validated online update
+objective. Its example device picker also omits MPS. [Hydrogen attention/model code](https://github.com/therealtnme/Hydrogen_v0.5/blob/main/hydrogen/modeling_hydrogen.py)
+[Hydrogen config](https://github.com/therealtnme/Hydrogen_v0.5/blob/main/hydrogen/configuration_hydrogen.py)
+
+Research priority: benchmark the exact static cache; verify accelerator backends; then test a compact RAD head when a
+checkpoint/teacher and held-out prompt suite exist. Keep quantization, LoRA, MoE restructuring, GAN adaptation, and
+distributed training behind a useful baseline and matched Pareto evidence.

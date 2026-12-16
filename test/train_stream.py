@@ -38,7 +38,7 @@ from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import patchify  # noqa: E402
 from hydrodiff.optimization_hydrodiff import build_optimizers, lr_factor, set_lr_factor  # noqa: E402
 from hydrodiff.pipeline_hydrodiff import HydroDiffPipeline, pil_to_tensor  # noqa: E402
-from hydrodiff.resources import configure_torch_resources, memory_buffer_budget  # noqa: E402
+from hydrodiff.resources import configure_torch_resources, memory_buffer_budget, select_device  # noqa: E402
 
 
 def parse_value(v: str):
@@ -140,16 +140,17 @@ def to_model_range(x: torch.Tensor) -> torch.Tensor:
 
 
 class TextEncoder:
-    def __init__(self, path: str, max_length: int):
+    def __init__(self, path: str, max_length: int, device):
         from transformers import CLIPTextModelWithProjection, CLIPTokenizer
 
-        self.model = CLIPTextModelWithProjection.from_pretrained(path).eval().requires_grad_(False)
+        self.model = CLIPTextModelWithProjection.from_pretrained(path).to(device).eval().requires_grad_(False)
         self.tokenizer = CLIPTokenizer.from_pretrained(path)
         self.max_length = max_length
 
     @torch.inference_mode()
     def __call__(self, texts):
         tokens = self.tokenizer(texts, padding="max_length", max_length=self.max_length, truncation=True, return_tensors="pt")
+        tokens = {k: v.to(next(self.model.parameters()).device) for k, v in tokens.items()}
         out = self.model(**tokens)
         return out.last_hidden_state.clone(), out.text_embeds.clone()
 
@@ -158,6 +159,7 @@ class TextEncoder:
 def validation_loss(model, val, seed=1234):
     """Mean velocity loss on fixed images/prompts/noise/levels; (uniform, mixed) as in test/train.py."""
     was_training = model.training
+    device = next(model.parameters()).device
     model.eval()
     results = []
     for mixed in (False, True):
@@ -165,11 +167,12 @@ def validation_loss(model, val, seed=1234):
         total = 0.0
         for i, (x, text, pool) in enumerate(val):
             n = (x.shape[-2] // model.config.patch_size) * (x.shape[-1] // model.config.patch_size)
-            noise = torch.randn(1, n, model.config.patch_dim, generator=g)
-            t = torch.full((1, n), (i + 0.5) / len(val))
+            noise = torch.randn(1, n, model.config.patch_dim, generator=g).to(device)
+            t = torch.full((1, n), (i + 0.5) / len(val), device=device)
             if mixed:
-                t = (1 - (1 - t) * (1 + torch.rand(1, n, generator=g))).clamp(0, 1)
-            total += model(x[None], timesteps=t, noise=noise, text=text, text_pool=pool).denoise_loss.item()
+                t = (1 - (1 - t) * (1 + torch.rand(1, n, generator=g).to(device))).clamp(0, 1)
+            total += model(x[None].to(device), timesteps=t, noise=noise, text=text.to(device),
+                           text_pool=pool.to(device)).denoise_loss.item()
         results.append(total / len(val))
     model.train(was_training)
     return results
@@ -182,17 +185,19 @@ def high_noise_error(model, val, levels=(0.9, 1.0), seed=4321):
     This is the stage that decides the layout of a generated image; the uniform validation loss hardly sees it.
     """
     was_training = model.training
+    device = next(model.parameters()).device
     model.eval()
     g = torch.Generator().manual_seed(seed)
     out = {}
     for level in levels:
         total = 0.0
         for x, text, pool in val:
-            x0 = patchify(x[None], model.config.patch_size)
+            x0 = patchify(x[None].to(device), model.config.patch_size)
             grid = (1, x.shape[-2] // model.config.patch_size, x.shape[-1] // model.config.patch_size)
-            noise = torch.randn(x0.shape, generator=g)
-            t = torch.full(x0.shape[:2], level)
-            pred = model.model((1 - level) * x0 + level * noise, t, grid=grid, text=text, text_pool=pool).prediction
+            noise = torch.randn(x0.shape, generator=g).to(device)
+            t = torch.full(x0.shape[:2], level, device=device)
+            pred = model.model((1 - level) * x0 + level * noise, t, grid=grid,
+                               text=text.to(device), text_pool=pool.to(device)).prediction
             total += ((pred - x0).pow(2).mean() / (x0 - x0.mean((1, 2), keepdim=True)).pow(2).mean()).item()
         out[f"x0_err_t{level}"] = round(total / len(val), 4)
     model.train(was_training)
@@ -213,6 +218,7 @@ def main():
     ap.add_argument("--set", nargs="*", default=[], help="config overrides key=value")
     ap.add_argument("--out", required=True)
     ap.add_argument("--batch", type=int, default=2, help="images per step (2 beat 4 and 8 by 11-13%% at one epoch)")
+    ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps, or xpu")
     ap.add_argument("--buffer", type=int, default=256)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--muon-lr", type=float, default=0.02)
@@ -226,6 +232,7 @@ def main():
     args = ap.parse_args()
 
     resource_budget = configure_torch_resources(torch, args.threads)
+    device = select_device(torch, args.device)
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     os.makedirs(args.out, exist_ok=True)
@@ -236,16 +243,16 @@ def main():
     # the square root of the size (dynamic resolution, section 15)
     defaults = dict(image_size=512, patch_size=32, patch_embed_dim=128, num_classes=0, text_dim=512, modalities=["image"],
                     time_shift=3, terminal_prob=0.1, time_shift_base_tokens=300)
-    init = torch.load(args.init, weights_only=False) if args.init else None
+    init = torch.load(args.init, weights_only=False, map_location="cpu") if args.init else None
     fine_tune = init is not None
     if init is not None:  # the trained run's own configuration, with --set changes
         config = HydroDiffConfig.from_pretrained(os.path.join(os.path.dirname(args.init), "ema"), **overrides)
     else:
         config = HydroDiffConfig.from_preset(args.preset, **{**defaults, **overrides})
-    model = HydroDiffForImageGeneration(config).train()
+    model = HydroDiffForImageGeneration(config).to(device).train()
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     optimizers = build_optimizers(model, lr=args.lr, weight_decay=0.0, optimizer="muon", muon_lr=args.muon_lr)
-    encoder = TextEncoder(args.text_encoder, config.text_max_length)
+    encoder = TextEncoder(args.text_encoder, config.text_max_length, device)
     multiple = config.patch_size * config.vae_scale_factor
     params = sum(p.numel() for p in model.parameters())
     print(f"params {params / 1e6:.2f}M  config {json.dumps(overrides)}", flush=True)
@@ -255,7 +262,7 @@ def main():
     downloaded = [0]  # every byte fetched from the Hub, validation images and metadata included
     val = []
     if os.path.exists(state_path):
-        state = torch.load(state_path, weights_only=False)
+        state = torch.load(state_path, weights_only=False, map_location="cpu")
         model.load_state_dict(state["model"])
         ema.load_state_dict(state["ema"])
         for opt, s in zip(optimizers, state["optimizers"]):
@@ -296,9 +303,9 @@ def main():
 
     def train_on(batch):
         nonlocal step, images_done
-        x = to_model_range(torch.stack([b[0] for b in batch]))
+        x = to_model_range(torch.stack([b[0] for b in batch])).to(device)
         text, pool = encoder([b[1] for b in batch])
-        flip = torch.rand(len(batch)) < 0.5  # horizontal flips (captions rarely depend on left/right)
+        flip = torch.rand(len(batch), device=device) < 0.5  # horizontal flips (captions rarely depend on left/right)
         x = torch.where(flip[:, None, None, None], x.flip(-1), x)
         total = planned_steps()
         set_lr_factor(optimizers, lr_factor(step, total, args.warmup, "wsd"))
@@ -353,7 +360,7 @@ def main():
         x, _ = decode(row, multiple)
         if len(val) < args.val_size:  # the first rows are held out for validation, never trained on
             text, pool = encoder([captions_of(row)[0]])
-            val.append((to_model_range(x), text, pool))
+            val.append((to_model_range(x), text.cpu(), pool.cpu()))
             if len(val) == args.val_size:
                 buffer_byte_limit = memory_buffer_budget(resource_budget.fraction)
             continue

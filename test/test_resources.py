@@ -6,6 +6,7 @@ from hydrodiff.resources import (
     configure_torch_resources,
     cpu_thread_budget,
     memory_buffer_budget,
+    select_device,
     split_worker_budget,
 )
 
@@ -67,6 +68,19 @@ def test_minimum_cpu_and_fraction_validation():
     assert cpu_thread_budget(available=1) == 1
     with pytest.raises(ValueError, match="resource fraction"):
         cpu_thread_budget(fraction=0.75, available=8)
+
+
+def test_device_selection_prefers_accelerator_and_rejects_unavailable():
+    torch = SimpleNamespace(
+        device=lambda name: name,
+        cuda=SimpleNamespace(is_available=lambda: False),
+        xpu=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+    )
+    assert select_device(torch) == "mps"
+    assert select_device(torch, "cpu") == "cpu"
+    with pytest.raises(RuntimeError, match="unavailable"):
+        select_device(torch, "cuda")
 
 
 def test_epoch_batches_cover_each_example_once_and_resume():

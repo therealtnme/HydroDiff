@@ -106,6 +106,46 @@ def test_active_tokens_match_full_run(make_model, variant):
     assert (no_context.prediction - gather_tokens(full.prediction, index)).abs().max() > 1e-3
 
 
+def test_inference_cache_reuses_static_condition_and_invalidates_prompt(make_model):
+    model = make_model(text_dim=12, text_max_length=5).eval()
+    cfg = model.config
+    x, t = torch.randn(2, cfg.num_patches, cfg.patch_dim), torch.rand(2, cfg.num_patches)
+    labels = torch.tensor([1, 2])
+    text, pool = torch.randn(2, 5, cfg.text_dim), torch.randn(2, cfg.text_dim)
+    cache = HydroDiffTokenCache()
+    embed_calls, kv_calls = [0], [0] * cfg.num_hidden_layers
+    handles = [model.model.text_embed.register_forward_hook(lambda *args: embed_calls.__setitem__(0, embed_calls[0] + 1))]
+    for i, layer in enumerate(model.model.layers):
+        handles.append(layer.self_attn.text_kv_proj.register_forward_hook(
+            lambda *args, i=i: kv_calls.__setitem__(i, kv_calls[i] + 1)
+        ))
+    with torch.no_grad():
+        first = model.model(x, t, labels, cache=cache, grid=(1, 4, 4), text=text, text_pool=pool)
+        same = model.model(x, t, labels, cache=cache, grid=(1, 4, 4), text=text, text_pool=pool)
+        assert torch.equal(first.prediction, same.prediction)
+        assert embed_calls == [1] and kv_calls == [1] * cfg.num_hidden_layers
+        assert len(cache.rotary) == 1
+        changed = text.clone()
+        changed[:, 0, 0] += 1
+        model.model(x, t, labels, cache=cache, grid=(1, 4, 4), text=changed, text_pool=pool)
+        assert embed_calls == [2] and kv_calls == [2] * cfg.num_hidden_layers
+    for handle in handles:
+        handle.remove()
+
+    embed_calls[0] = 0
+    kv_calls[:] = [0] * cfg.num_hidden_layers
+    handles = [model.model.text_embed.register_forward_hook(lambda *args: embed_calls.__setitem__(0, embed_calls[0] + 1))]
+    for i, layer in enumerate(model.model.layers):
+        handles.append(layer.self_attn.text_kv_proj.register_forward_hook(
+            lambda *args, i=i: kv_calls.__setitem__(i, kv_calls[i] + 1)
+        ))
+    model.generate(text=text, text_pool=pool, batch_size=2, steps=4, guidance_scale=2,
+                   generator=torch.Generator().manual_seed(0))
+    assert embed_calls == [1] and kv_calls == [1] * cfg.num_hidden_layers
+    for handle in handles:
+        handle.remove()
+
+
 # ----------------------------------------------------------------------------------------------------------------------
 # 2. Training forward
 # ----------------------------------------------------------------------------------------------------------------------

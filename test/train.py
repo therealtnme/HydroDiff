@@ -24,7 +24,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.optimization_hydrodiff import build_optimizers, lr_factor, set_lr_factor  # noqa: E402
-from hydrodiff.resources import configure_torch_resources  # noqa: E402
+from hydrodiff.resources import configure_torch_resources, select_device  # noqa: E402
 
 
 def parse_value(v: str):
@@ -55,20 +55,21 @@ def take_epoch_batch(size, batch_size, generator, order=None, offset=0):
 def validation_loss(model, images, labels, seed=1234, batch=250):
     """Mean velocity loss on fixed images/noise/levels; returns (uniform, mixed)."""
     was_training = model.training
+    device = next(model.parameters()).device
     model.eval()
     g = torch.Generator().manual_seed(seed)
     results = []
     for mixed in (False, True):
         total, count = 0.0, 0
         for i in range(0, len(images), batch):
-            x = to_model_range(images[i : i + batch])
+            x = to_model_range(images[i : i + batch]).to(device)
             b = x.shape[0]
-            noise = torch.randn(b, model.config.num_patches, model.config.patch_dim, generator=g)
-            t = ((torch.arange(b) + 0.5) / b)[:, None].expand(b, model.config.num_patches)
+            noise = torch.randn(b, model.config.num_patches, model.config.patch_dim, generator=g).to(device)
+            t = ((torch.arange(b) + 0.5) / b)[:, None].expand(b, model.config.num_patches).to(device)
             if mixed:  # fixed definition (not the model's own hetero_prob), so every config is measured alike
-                rate = 1 + torch.rand(b, model.config.num_patches, generator=g)
+                rate = 1 + torch.rand(b, model.config.num_patches, generator=g).to(device)
                 t = (1 - (1 - t) * rate).clamp(0, 1)
-            out = model(x, labels[i : i + batch], timesteps=t, noise=noise)
+            out = model(x, labels[i : i + batch].to(device), timesteps=t, noise=noise)
             total += out.denoise_loss.item() * b
             count += b
         results.append(total / count)
@@ -85,6 +86,7 @@ def main():
     ap.add_argument("--val-size", type=int, default=1000)
     ap.add_argument("--out", required=True)
     ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps, or xpu")
     train_mode = ap.add_mutually_exclusive_group()
     train_mode.add_argument("--epochs", type=int, default=None, help="full dataset passes (default: 1)")
     train_mode.add_argument("--steps", type=int, default=None, help="explicit optimizer-step limit")
@@ -106,6 +108,7 @@ def main():
         args.epochs = 1
 
     configure_torch_resources(torch, args.threads)
+    device = select_device(torch, args.device)
     torch.manual_seed(args.seed)
     os.makedirs(args.out, exist_ok=True)
     overrides = dict(kv.split("=", 1) for kv in args.set)
@@ -116,7 +119,7 @@ def main():
         model = HydroDiffForImageGeneration.from_pretrained(args.resume)
     else:
         model = HydroDiffForImageGeneration(HydroDiffConfig.from_preset(args.preset, **overrides))
-    model.train()
+    model.to(device).train()
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     emas = {args.ema: ema, **{d: copy.deepcopy(ema) for d in args.extra_ema}}
     images, labels = load_images(args.data)
@@ -142,7 +145,7 @@ def main():
     # Re-running the same command continues from the last saved state (weights, EMA, optimizers, step and RNG)
     state_path = os.path.join(args.out, "state.pt")
     if os.path.exists(state_path):
-        state = torch.load(state_path, weights_only=False)
+        state = torch.load(state_path, weights_only=False, map_location="cpu")
         model.load_state_dict(state["model"])
         ema.load_state_dict(state["ema"])
         for d, extra in state.get("extra_ema", {}).items():
@@ -172,10 +175,10 @@ def main():
             planned = int(budget / (elapsed / step)) if step >= 20 else 10**6
         set_lr_factor(optimizers, lr_factor(step, planned, args.warmup, "wsd"))
         idx, order, offset = take_epoch_batch(len(images), args.batch, g, order, offset)
-        x = to_model_range(images[idx])
-        flip = torch.rand(len(idx), generator=g) < 0.5
+        x = to_model_range(images[idx]).to(device)
+        flip = torch.rand(len(idx), generator=g).to(device) < 0.5
         x = torch.where(flip[:, None, None, None], x.flip(-1), x)
-        out = model(x, labels[idx])
+        out = model(x, labels[idx].to(device))
         out.loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         for opt in optimizers:

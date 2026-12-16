@@ -23,7 +23,7 @@ from scipy import linalg
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffForImageGeneration  # noqa: E402
-from hydrodiff.resources import configure_torch_resources  # noqa: E402
+from hydrodiff.resources import configure_torch_resources, select_device  # noqa: E402
 
 
 def parse_value(v: str):
@@ -71,15 +71,16 @@ def reference_stats(path: str, data: str, n: int, net) -> tuple[np.ndarray, np.n
 
 @torch.no_grad()
 def sample(model, n, batch, seed, gen):
-    labels = torch.arange(n) % model.config.num_classes if model.config.num_classes else None
+    device = next(model.parameters()).device
+    labels = (torch.arange(n) % model.config.num_classes).to(device) if model.config.num_classes else None
     images, compute, seconds = [], [], 0.0
     for i in range(0, n, batch):
-        g = torch.Generator().manual_seed(seed + i)
+        g = torch.Generator(device=device).manual_seed(seed + i)
         lab = None if labels is None else labels[i : i + batch]
         start = time.perf_counter()
         out = model.generate(labels=lab, batch_size=min(batch, n - i), generator=g, **gen)
         seconds += time.perf_counter() - start
-        images.append(out.images)
+        images.append(out.images.cpu())
         compute.append(out.compute)
     return torch.cat(images), float(np.mean(compute)), seconds
 
@@ -96,6 +97,7 @@ def main():
     ap.add_argument("--gen", nargs="*", default=[])
     ap.add_argument("--compare", action="store_true", help="also report PSNR against a dense sampler, same seeds")
     ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
+    ap.add_argument("--device", default="auto", help="auto, cpu, cuda, mps, or xpu")
     ap.add_argument("--data", default="/home/user/data/cifar10_train.npz")
     ap.add_argument(
         "--ref", default="/home/user/data/fid_ref_train10k.npz",
@@ -112,12 +114,15 @@ def main():
     ap.add_argument("--no-fid", action="store_true", help="only time the sampler")
     args = ap.parse_args()
     configure_torch_resources(torch, args.threads)
+    device = select_device(torch, args.device)
 
     gen = {k: parse_value(v) for k, v in (kv.split("=", 1) for kv in args.gen)}
-    model = HydroDiffForImageGeneration.from_pretrained(args.ckpt).eval()
+    model = HydroDiffForImageGeneration.from_pretrained(args.ckpt).to(device).eval()
     sampler_args = dict(gen)
     if "guide" in sampler_args:  # autoguidance: guide=<checkpoint of a weaker model>
-        sampler_args["guide_model"] = HydroDiffForImageGeneration.from_pretrained(sampler_args.pop("guide")).eval()
+        sampler_args["guide_model"] = HydroDiffForImageGeneration.from_pretrained(
+            sampler_args.pop("guide")
+        ).to(device).eval()
     images, compute, seconds = sample(model, args.n, args.batch, args.seed, sampler_args)
     model_id = args.model_id
     result_gen = dict(gen)
