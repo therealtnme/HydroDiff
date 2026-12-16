@@ -24,7 +24,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.optimization_hydrodiff import build_optimizers, lr_factor, set_lr_factor  # noqa: E402
-from hydrodiff.resources import configure_torch_resources, select_device  # noqa: E402
+from hydrodiff.resources import capture_rng_state, configure_torch_resources, restore_rng_state, select_device  # noqa: E402
 
 
 def parse_value(v: str):
@@ -158,7 +158,7 @@ def main():
         order = state.get("epoch_order")
         offset = state.get("epoch_offset", 0)
         g.set_state(state["generator"])
-        torch.set_rng_state(state["torch_rng"])
+        restore_rng_state(torch, state["torch_rng"], device)
         start -= state["elapsed"]
         print(f"resumed at step {step}", flush=True)
     while True:
@@ -211,13 +211,13 @@ def main():
             state = dict(model=model.state_dict(), ema=ema.state_dict(), optimizers=[o.state_dict() for o in optimizers],
                          extra_ema={d: e.state_dict() for d, e in emas.items() if e is not ema},
                          step=step, epochs_done=epochs_done, epoch_order=order, epoch_offset=offset,
-                         generator=g.get_state(), torch_rng=torch.get_rng_state(), elapsed=time.time() - start)
+                         generator=g.get_state(), torch_rng=capture_rng_state(torch, device), elapsed=time.time() - start)
             torch.save(state, state_path + ".tmp")
             os.replace(state_path + ".tmp", state_path)
     state = dict(model=model.state_dict(), ema=ema.state_dict(), optimizers=[o.state_dict() for o in optimizers],
                  extra_ema={d: e.state_dict() for d, e in emas.items() if e is not ema},
                  step=step, epochs_done=epochs_done, epoch_order=order, epoch_offset=offset,
-                 generator=g.get_state(), torch_rng=torch.get_rng_state(), elapsed=time.time() - start)
+                 generator=g.get_state(), torch_rng=capture_rng_state(torch, device), elapsed=time.time() - start)
     torch.save(state, state_path + ".tmp")
     os.replace(state_path + ".tmp", state_path)
     uniform, mixed = validation_loss(ema, val_images, val_labels)

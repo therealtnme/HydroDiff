@@ -38,7 +38,7 @@ from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import patchify  # noqa: E402
 from hydrodiff.optimization_hydrodiff import build_optimizers, lr_factor, set_lr_factor  # noqa: E402
 from hydrodiff.pipeline_hydrodiff import HydroDiffPipeline, pil_to_tensor  # noqa: E402
-from hydrodiff.resources import configure_torch_resources, memory_buffer_budget, select_device  # noqa: E402
+from hydrodiff.resources import capture_rng_state, configure_torch_resources, memory_buffer_budget, restore_rng_state, select_device  # noqa: E402
 
 
 def parse_value(v: str):
@@ -270,7 +270,7 @@ def main():
         step, rows, images_done, elapsed0 = (state[k] for k in ("step", "rows", "images", "elapsed"))
         downloaded[0], val = state["bytes"], state["val"]
         rng.setstate(state["rng"])
-        torch.set_rng_state(state["torch_rng"])
+        restore_rng_state(torch, state["torch_rng"], device)
         print(f"resumed at step {step}, row {rows}", flush=True)
     elif init is not None:
         model.load_state_dict(init["model"])
@@ -328,7 +328,7 @@ def main():
         if step % args.save_every == 0:
             state = dict(model=model.state_dict(), ema=ema.state_dict(), optimizers=[o.state_dict() for o in optimizers],
                          step=step, rows=rows - buffered, images=images_done, bytes=downloaded[0], val=val,
-                         elapsed=time.time() - start, rng=rng.getstate(), torch_rng=torch.get_rng_state())
+                         elapsed=time.time() - start, rng=rng.getstate(), torch_rng=capture_rng_state(torch, device))
             torch.save(state, state_path + ".tmp")
             os.replace(state_path + ".tmp", state_path)
 

@@ -3,9 +3,11 @@ from types import SimpleNamespace
 import pytest
 
 from hydrodiff.resources import (
+    capture_rng_state,
     configure_torch_resources,
     cpu_thread_budget,
     memory_buffer_budget,
+    restore_rng_state,
     select_device,
     split_worker_budget,
 )
@@ -81,6 +83,35 @@ def test_device_selection_prefers_accelerator_and_rejects_unavailable():
     assert select_device(torch, "cpu") == "cpu"
     with pytest.raises(RuntimeError, match="unavailable"):
         select_device(torch, "cuda")
+
+
+def test_rng_checkpoint_round_trips_cpu_and_legacy_state():
+    import torch
+
+    torch.manual_seed(21)
+    state = capture_rng_state(torch, torch.device("cpu"))
+    expected = torch.rand(5)
+    restore_rng_state(torch, state, torch.device("cpu"))
+    assert torch.equal(torch.rand(5), expected)
+    restore_rng_state(torch, state["cpu"], torch.device("cpu"))
+    assert torch.equal(torch.rand(5), expected)
+
+
+def test_rng_checkpoint_round_trips_selected_accelerator_api(monkeypatch):
+    import torch
+
+    device_state = torch.tensor([3], dtype=torch.uint8)
+    calls = []
+    backend = SimpleNamespace(
+        get_rng_state=lambda device: device_state,
+        set_rng_state=lambda state, device: calls.append((state, device)),
+    )
+    monkeypatch.setattr(torch, "mps", backend, raising=False)
+    device = torch.device("mps")
+    state = capture_rng_state(torch, device)
+    assert state["device_type"] == "mps" and torch.equal(state["device"], device_state)
+    restore_rng_state(torch, state, device)
+    assert len(calls) == 1 and calls[0][1] == device and torch.equal(calls[0][0], device_state)
 
 
 def test_epoch_batches_cover_each_example_once_and_resume():

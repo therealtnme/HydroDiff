@@ -397,6 +397,8 @@ threads and supported PyTorch accelerator allocations at half the resources avai
 These resource-sharing safeguards do not end or shorten training. `sampler_study.py` starts one worker by default and
 divides the cap across workers if increased. The accelerator path uses standard PyTorch device APIs; actual speed and
 support still depend on installed PyTorch/backend versions.
+Training checkpoints save and restore both CPU and selected-accelerator RNG state for same-backend resume; older
+CPU-only checkpoints still load. Cross-backend resume restores CPU RNG only.
 Training can opt into Laplace log-SNR sampling with `--set timestep_distribution=laplace timestep_laplace_scale=0.5`;
 the default logit-normal schedule is unchanged pending a matched HydroDiff quality comparison.
 TREAD-like training compute can be tested with `--set train_route_ratio=0.5 train_route_start=3 train_route_end=4`
@@ -425,7 +427,10 @@ reports gains from concentrating log-SNR samples near zero; the Laplace option i
 The [TREAD study](https://openaccess.thecvf.com/content/ICCV2025/papers/Krause_TREAD_Token_Routing_for_Efficient_Architecture-agnostic_Diffusion_Training_ICCV_2025_paper.pdf)
 temporarily routes tokens around layer ranges during training; transfer remains untested here.
 For this code's accelerator APIs see [PyTorch MPS](https://docs.pytorch.org/docs/stable/notes/mps.html) and
-[CUDA allocator limits](https://docs.pytorch.org/docs/stable/generated/torch.cuda.set_per_process_memory_fraction.html).
+[CUDA allocator limits](https://docs.pytorch.org/docs/stable/generated/torch.cuda.set_per_process_memory_fraction.html),
+[MPS RNG state](https://docs.pytorch.org/docs/stable/generated/torch.mps.get_rng_state.html),
+[CUDA RNG state](https://docs.pytorch.org/docs/stable/cuda.html#random-number-generator), and
+[XPU RNG state](https://docs.pytorch.org/docs/stable/xpu.html#random-number-generator).
 The separate [Hydrogen model](https://github.com/therealtnme/Hydrogen_v0.5) contains GQA, bounded cache, and local
 convolution experiments; transfer ideas only after matched HydroDiff tests.
 

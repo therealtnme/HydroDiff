@@ -44,6 +44,39 @@ def select_device(torch, requested: str = "auto"):
     return torch.device(requested)
 
 
+def capture_rng_state(torch, device=None):
+    """Save CPU plus selected-device global RNG state for exact same-backend training resume."""
+    state = {"cpu": torch.get_rng_state()}
+    if device is not None and getattr(device, "type", str(device).split(":", 1)[0]) != "cpu":
+        device_type = device.type if hasattr(device, "type") else str(device).split(":", 1)[0]
+        backend = getattr(torch, device_type, None)
+        getter = getattr(backend, "get_rng_state", None)
+        if getter is not None:
+            try:
+                state["device"] = getter(device)
+            except TypeError:
+                state["device"] = getter()
+            state["device_type"] = device_type
+    return state
+
+
+def restore_rng_state(torch, state, device=None):
+    """Restore new CPU/device states or legacy CPU-only tensor checkpoints."""
+    if not isinstance(state, dict):  # checkpoints saved before accelerator RNG capture
+        torch.set_rng_state(state)
+        return
+    torch.set_rng_state(state["cpu"])
+    device_type = device.type if hasattr(device, "type") else str(device).split(":", 1)[0] if device else "cpu"
+    if "device" in state and state.get("device_type") == device_type and device_type != "cpu":
+        backend = getattr(torch, device_type, None)
+        setter = getattr(backend, "set_rng_state", None)
+        if setter is not None:
+            try:
+                setter(state["device"], device)
+            except TypeError:
+                setter(state["device"])
+
+
 def resource_fraction(value: float | None = None) -> float:
     """Return the requested budget, never above the user's half-device cap."""
     if value is None:
