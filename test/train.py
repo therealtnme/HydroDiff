@@ -43,6 +43,14 @@ def to_model_range(images_uint8: torch.Tensor) -> torch.Tensor:
     return images_uint8.float() / 127.5 - 1
 
 
+def take_epoch_batch(size, batch_size, generator, order=None, offset=0):
+    """Return the next shuffled, non-repeating batch and its resumable cursor."""
+    if order is None:
+        order = torch.randperm(size, generator=generator)
+    end = min(offset + batch_size, size)
+    return order[offset:end], order, end
+
+
 @torch.no_grad()
 def validation_loss(model, images, labels, seed=1234, batch=250):
     """Mean velocity loss on fixed images/noise/levels; returns (uniform, mixed)."""
@@ -77,8 +85,10 @@ def main():
     ap.add_argument("--val-size", type=int, default=1000)
     ap.add_argument("--out", required=True)
     ap.add_argument("--batch", type=int, default=64)
-    ap.add_argument("--steps", type=int, default=0, help="total steps (0: run for --minutes)")
-    ap.add_argument("--minutes", type=float, default=30)
+    train_mode = ap.add_mutually_exclusive_group()
+    train_mode.add_argument("--epochs", type=int, default=None, help="full dataset passes (default: 1)")
+    train_mode.add_argument("--steps", type=int, default=None, help="explicit optimizer-step limit")
+    train_mode.add_argument("--minutes", type=float, default=None, help="explicit wall-clock limit")
     ap.add_argument("--optimizer", default="muon")
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--muon-lr", type=float, default=0.02)
@@ -92,6 +102,8 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None, help="checkpoint dir to continue from (weights only)")
     args = ap.parse_args()
+    if args.epochs is None and args.steps is None and args.minutes is None:
+        args.epochs = 1
 
     configure_torch_resources(torch, args.threads)
     torch.manual_seed(args.seed)
@@ -116,10 +128,16 @@ def main():
     params = sum(p.numel() for p in model.parameters())
     print(f"params {params / 1e6:.2f}M  config {json.dumps(overrides)}", flush=True)
 
-    total_steps = args.steps
-    budget = args.minutes * 60
+    if args.epochs is not None and args.epochs < 1:
+        raise ValueError("--epochs must be positive")
+    if args.steps is not None and args.steps < 1:
+        raise ValueError("--steps must be positive")
+    if args.minutes is not None and args.minutes <= 0:
+        raise ValueError("--minutes must be positive")
+    total_steps = args.steps or (math.ceil(len(images) / args.batch) * args.epochs if args.epochs else None)
+    budget = args.minutes * 60 if args.minutes is not None else None
     log = open(os.path.join(args.out, "log.jsonl"), "a")
-    start, step, seen_loss = time.time(), 0, []
+    start, step, epochs_done, order, offset, seen_loss = time.time(), 0, 0, None, 0, []
     g = torch.Generator().manual_seed(args.seed)
     # Re-running the same command continues from the last saved state (weights, EMA, optimizers, step and RNG)
     state_path = os.path.join(args.out, "state.pt")
@@ -133,24 +151,29 @@ def main():
         for opt, opt_state in zip(optimizers, state["optimizers"]):
             opt.load_state_dict(opt_state)
         step = state["step"]
+        epochs_done = state.get("epochs_done", 0)
+        order = state.get("epoch_order")
+        offset = state.get("epoch_offset", 0)
         g.set_state(state["generator"])
         torch.set_rng_state(state["torch_rng"])
         start -= state["elapsed"]
         print(f"resumed at step {step}", flush=True)
     while True:
         elapsed = time.time() - start
-        if total_steps and step >= total_steps:
+        if args.steps is not None and step >= args.steps:
             break
-        if not total_steps and elapsed >= budget:
+        if args.minutes is not None and elapsed >= budget:
             break
-        if total_steps:
+        if args.epochs is not None and epochs_done >= args.epochs:
+            break
+        if args.minutes is None:
             planned = total_steps
         else:  # time budget: estimate the total from the speed so far (decay starts at 80% of the budget)
             planned = int(budget / (elapsed / step)) if step >= 20 else 10**6
         set_lr_factor(optimizers, lr_factor(step, planned, args.warmup, "wsd"))
-        idx = torch.randint(0, len(images), (args.batch,), generator=g)
+        idx, order, offset = take_epoch_batch(len(images), args.batch, g, order, offset)
         x = to_model_range(images[idx])
-        flip = torch.rand(args.batch, generator=g) < 0.5
+        flip = torch.rand(len(idx), generator=g) < 0.5
         x = torch.where(flip[:, None, None, None], x.flip(-1), x)
         out = model(x, labels[idx])
         out.loss.backward()
@@ -169,6 +192,9 @@ def main():
                     be.copy_(bm)
         seen_loss.append(out.denoise_loss.item())
         step += 1
+        if offset >= len(images):
+            epochs_done += 1
+            order, offset = None, 0
         if step % args.eval_every == 0:
             uniform, mixed = validation_loss(ema, val_images, val_labels)
             rec = dict(step=step, minutes=(time.time() - start) / 60, train=float(np.mean(seen_loss)),
@@ -181,9 +207,16 @@ def main():
         if step % args.save_every == 0:
             state = dict(model=model.state_dict(), ema=ema.state_dict(), optimizers=[o.state_dict() for o in optimizers],
                          extra_ema={d: e.state_dict() for d, e in emas.items() if e is not ema},
-                         step=step, generator=g.get_state(), torch_rng=torch.get_rng_state(), elapsed=time.time() - start)
+                         step=step, epochs_done=epochs_done, epoch_order=order, epoch_offset=offset,
+                         generator=g.get_state(), torch_rng=torch.get_rng_state(), elapsed=time.time() - start)
             torch.save(state, state_path + ".tmp")
             os.replace(state_path + ".tmp", state_path)
+    state = dict(model=model.state_dict(), ema=ema.state_dict(), optimizers=[o.state_dict() for o in optimizers],
+                 extra_ema={d: e.state_dict() for d, e in emas.items() if e is not ema},
+                 step=step, epochs_done=epochs_done, epoch_order=order, epoch_offset=offset,
+                 generator=g.get_state(), torch_rng=torch.get_rng_state(), elapsed=time.time() - start)
+    torch.save(state, state_path + ".tmp")
+    os.replace(state_path + ".tmp", state_path)
     uniform, mixed = validation_loss(ema, val_images, val_labels)
     rec = dict(step=step, minutes=(time.time() - start) / 60, final=True, val_uniform=uniform, val_mixed=mixed,
                params=params, imgs_per_sec=step * args.batch / (time.time() - start))

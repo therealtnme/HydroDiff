@@ -870,3 +870,17 @@ research directions: VideoJAM's joint appearance-motion representation suggests 
 without adding model width; step-by-step verifier/reward work suggests measuring object/count correctness and pairwise
 human preference instead of trusting a single aesthetic score. Both are hypotheses for HydroDiff until evaluated on
 matched seeds and held-out data. [VideoJAM](https://arxiv.org/abs/2502.02492) [Verify and Reinforce](https://openaccess.thecvf.com/content/CVPR2025/papers/Zhang_Lets_Verify_and_Reinforce_Image_Generation_Step_by_Step_CVPR_2025_paper.pdf)
+
+### Training-default and new model research (2026-12-15)
+
+`train.py` previously stopped after 30 minutes by default and sampled CIFAR examples with replacement. It now defaults
+to one shuffled pass, trains the partial final batch, saves the shuffled order/cursor in resumable state, and only uses
+step/time limits when explicitly supplied. `train_stream.py` already defaults to one pass with unlimited bytes, images,
+and time. This is a default/iterator unit test, not a full optimizer training run.
+
+RAD (arXiv:2611.38485) adds a semantic latent at each denoising step and feeds it back into the denoiser; the paper
+reports much faster convergence and fewer parameters on ImageNet plus transfer to text-to-image. Test a tiny compact
+representation head (teacher aligned vs internal) before considering larger architecture changes. Qwen-Image-2.1
+describes task-specific post-training followed by on-policy distillation and reference KV caching; HydroDiff already
+caches clean context K/V, so inspect current paths before optimizing it. These reports are hypotheses only until matched
+HydroDiff ablations. [RAD](https://arxiv.org/abs/2611.38485) [Qwen-Image-2.1](https://arxiv.org/abs/2612.18943)

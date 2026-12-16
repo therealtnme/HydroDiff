@@ -67,3 +67,27 @@ def test_minimum_cpu_and_fraction_validation():
     assert cpu_thread_budget(available=1) == 1
     with pytest.raises(ValueError, match="resource fraction"):
         cpu_thread_budget(fraction=0.75, available=8)
+
+
+def test_epoch_batches_cover_each_example_once_and_resume():
+    import torch
+    from train import take_epoch_batch
+
+    generator = torch.Generator().manual_seed(17)
+    order = None
+    offset = 0
+    got = []
+    while True:
+        batch, order, offset = take_epoch_batch(7, 3, generator, order, offset)
+        got.extend(batch.tolist())
+        if offset == 7:
+            break
+    assert len(got) == 7 and sorted(got) == list(range(7))
+
+    gen_a = torch.Generator().manual_seed(23)
+    _, order_a, offset_a = take_epoch_batch(9, 4, gen_a)
+    expected, _, _ = take_epoch_batch(9, 4, gen_a, order_a, offset_a)
+    gen_b = torch.Generator().manual_seed(23)
+    _, order_b, offset_b = take_epoch_batch(9, 4, gen_b)
+    resumed, _, _ = take_epoch_batch(9, 4, gen_b, order_b, offset_b)
+    assert torch.equal(expected, resumed)

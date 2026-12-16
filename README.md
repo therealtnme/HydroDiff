@@ -382,9 +382,13 @@ can be loaded through the standard Auto API.
 
 ## Training
 
+`test/train.py` defaults to one complete shuffled epoch (including the final partial batch). Training stops at an epoch
+boundary unless the user explicitly chooses `--steps` or `--minutes`; these options are mutually exclusive. The streamed
+trainer also defaults to one dataset pass and has no time, image-count, or byte cap unless a cap is explicitly supplied.
 Training and evaluation commands cap CPU threads and PyTorch accelerator allocations at half the resources available
 to the process. `train_stream.py` also limits its image buffer to half of detected free host memory, with the image
-count as a second cap. `sampler_study.py` starts one worker by default and divides the cap across workers if increased.
+count as a second cap. These resource-sharing safeguards do not end or shorten training. `sampler_study.py` starts one
+worker by default and divides the cap across workers if increased.
 Set `HYDRODIFF_RESOURCE_FRACTION` below `0.5` for a smaller budget. PyTorch's accelerator limit applies to its caching
 allocator; it is not a complete operating-system memory limit. Python callers can apply the policy before model load:
 `from hydrodiff.resources import configure_torch_resources; configure_torch_resources(torch)`.
