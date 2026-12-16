@@ -243,7 +243,7 @@ class HydroDiffPipeline:
             return HydroDiffPipelineOutput(frames=frames, compute=out.compute)
         return HydroDiffPipelineOutput(images=tensor_to_pil(pixels) if output_type == "pil" else pixels, compute=out.compute)
 
-    def iter_storyboard(self, shots: list[dict], **kwargs):
+    def iter_storyboard(self, shots: list[dict], style_prompt: str | None = None, **kwargs):
         """Yield bounded video chunks with per-shot prompts; `transition` is `cut` or anchor-conditioned `continue`."""
         if not self.config.supports_video:
             raise ValueError("storyboards need a video-capable model")
@@ -253,6 +253,8 @@ class HydroDiffPipeline:
             raise ValueError("prompt, image, num_frames and output_type belong to each shot")
         if kwargs.get("num_images_per_prompt", 1) != 1:
             raise ValueError("a storyboard produces one video")
+        if style_prompt is not None and not isinstance(style_prompt, str):
+            raise ValueError("style_prompt must be a string")
         previous = None
         for i, shot in enumerate(shots):
             if not isinstance(shot, dict) or "prompt" not in shot or "num_frames" not in shot:
@@ -268,17 +270,20 @@ class HydroDiffPipeline:
             if not isinstance(frames, int) or isinstance(frames, bool) or frames < 2:
                 raise ValueError("each shot must contain at least two video frames")
             anchor = previous if transition == "continue" else None
-            result = self.__call__(shot["prompt"], image=anchor, num_frames=frames, output_type="pil", **kwargs)
+            prompt = shot["prompt"]
+            if style_prompt and style_prompt.strip():
+                prompt = f"{style_prompt.strip()}, {prompt}"
+            result = self.__call__(prompt, image=anchor, num_frames=frames, output_type="pil", **kwargs)
             chunk = result.frames[0]
             if anchor is not None:
                 chunk = chunk[1:]  # the supplied anchor is already the last frame of the preceding chunk
             previous = result.frames[0][-1]
             yield HydroDiffPipelineOutput(frames=[chunk], compute=result.compute)
 
-    def generate_storyboard(self, shots: list[dict], **kwargs) -> HydroDiffPipelineOutput:
+    def generate_storyboard(self, shots: list[dict], style_prompt: str | None = None, **kwargs) -> HydroDiffPipelineOutput:
         """Generate a multi-prompt video by composing bounded shots; use `iter_storyboard` to stream each shot out."""
         frames, compute, weights = [], [], []
-        for chunk in self.iter_storyboard(shots, **kwargs):
+        for chunk in self.iter_storyboard(shots, style_prompt=style_prompt, **kwargs):
             frames.extend(chunk.frames[0])
             compute.append(chunk.compute * shots[len(compute)]["num_frames"])
             weights.append(shots[len(weights)]["num_frames"])

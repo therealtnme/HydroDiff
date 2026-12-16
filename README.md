@@ -26,7 +26,7 @@ shots = [
     {"prompt": "wide shot, a train crosses a snowy valley", "num_frames": 16, "transition": "cut"},
     {"prompt": "close-up of the conductor, same winter-film palette", "num_frames": 16, "transition": "cut"},
 ]
-frames = pipe.generate_storyboard(shots, num_inference_steps=16).frames[0]
+frames = pipe.generate_storyboard(shots, style_prompt="muted 35mm film palette", num_inference_steps=16).frames[0]
 # For long output, stream each bounded shot instead of retaining all frames:
 for i, chunk in enumerate(pipe.iter_storyboard(shots, num_inference_steps=16)):
     export_to_gif(chunk.frames[0], f"shot_{i}.gif")
@@ -36,6 +36,7 @@ for i, chunk in enumerate(pipe.iter_storyboard(shots, num_inference_steps=16)):
 `num_inference_steps`, `num_images_per_prompt` and `generator` work as usual, and every sampler option of
 `generate` (`reuse`, `adaptive`, `solver`, `min_token_steps`, ...) can be passed through.
 `generate_storyboard` accepts prompt-per-shot sequences with explicit hard cuts or last-frame-conditioned continuation;
+`style_prompt` adds shared style text to each shot prompt.
 `iter_storyboard` yields one shot at a time to bound generation memory. This composes clips with current capabilities; it
 does not guarantee identity/style consistency across shots, and last-frame-only continuation can stagnate. The model has
 no audio generation path yet.

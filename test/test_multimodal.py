@@ -231,9 +231,11 @@ def test_storyboard_composes_cuts_and_anchor_continuations(monkeypatch):
         {"prompt": "wide establishing shot", "num_frames": 3},
         {"prompt": "close-up", "num_frames": 3, "transition": "continue"},
         {"prompt": "new location", "num_frames": 2, "transition": "cut"},
-    ])
+    ], style_prompt="muted 35mm film")
     assert len(out.frames[0]) == 7  # anchored frame is dropped because the prior chunk already ended on it
     assert calls[0]["image"] is None and calls[1]["image"] is calls[0]["last"]
+    assert calls[0]["prompt"] == "muted 35mm film, wide establishing shot"
+    assert calls[1]["prompt"] == "muted 35mm film, close-up"
     assert calls[2]["image"] is None and out.compute == pytest.approx(0.1875)
     with pytest.raises(ValueError, match="transition"):
         list(pipe.iter_storyboard([{"prompt": "invalid start", "num_frames": 2, "transition": "continue"}]))
