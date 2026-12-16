@@ -468,7 +468,7 @@ python test/evaluate.py --ckpt runs/final/ema --n 2000 --gen steps=32 reuse=0.25
 * `test/validate.py` measures every checkpoint on the same fixed images, noise and noise levels.
 * `test/evaluate.py` reports FID (InceptionV3), the sampling time per image and the compute of the sampler; `test/sampler_study.py` runs a list of sampler settings in parallel.
 * `test/mask_analysis.py` measures what the noise mask finds and draws the figure above.
-* `python -m pytest test/test_hydrodiff.py` runs the unit tests.
+* `python -m pytest` runs the test suite. Tests check code contracts, not image/video/audio quality; follow [`test/TEST_POLICY.md`](test/TEST_POLICY.md) and use held-out experiments for quality claims.
 
 ## Example
 
