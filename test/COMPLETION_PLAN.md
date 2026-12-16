@@ -20,7 +20,7 @@ Mission checklist. `VALIDATED` requires measured model results, not only passing
 | Audio and synchronized AV | NOT STARTED | Codec, stream, aligned AV data | Codec/conditioning/sync tests | Audio quality, intelligibility, AV sync | No audio path/data/checkpoint |
 | Image/video/audio evaluation suite | IN PROGRESS | Image broadening; add video/audio metrics | Metric fixture tests | Held-out multi-seed + human review | Image FID/CLIP exists; video/audio suite absent |
 | Full deployed size/resources/scalability | NOT STARTED | Count encoders/codecs and profile | Load/peak-memory tests | Quality vs params/data/latency/memory | Full-system figures absent |
-| Docs/tracker accuracy | IN PROGRESS | Maintain with every result | Link/CLI checks | Audit claims against artifacts | Sources in README/RESEARCH; tracker created and 68 tests pass |
+| Docs/tracker accuracy | IN PROGRESS | Maintain with every result | Link/CLI checks | Audit claims against artifacts | Sources in README/RESEARCH; tracker created; latest focused Pareto suite 8 passed |
 
 ## Execution order
 
@@ -29,4 +29,4 @@ Mission checklist. `VALIDATED` requires measured model results, not only passing
 3. Fix high-impact correctness gaps and establish small integration checks.
 4. Add a genuine video path and horizon evaluation only if data/dependencies are available; otherwise implement fixture-tested interfaces and mark model validation blocked.
 5. Implement audio only with a real codec/data route; no placeholder claims.
-6. Run matched experiments, preserve negative results, update this table and docs. Do not publish or push without explicit authorization.
+6. Run matched experiments, preserve negative results, update this table and docs. Push successful, reviewable changes; user explicitly authorized pushes.

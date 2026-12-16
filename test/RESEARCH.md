@@ -2,6 +2,8 @@
 
 This file records what was tried, what was measured, and what was kept or dropped.
 
+Pareto result ingestion now requires compute metadata to be present, finite, and non-negative. Focused tests cover null, NaN, infinity, and negative values. This closes a tooling correctness gap; it is not evidence of a model quality or speed gain.
+
 ## Pareto measurement and new hypotheses (2026-12-15)
 
 The project now treats quality and latency as separate objectives. A point is dominated only when another point is no worse on both and strictly better on one. Keep all non-dominated settings; do not silently trade away the best quality or speed option. If an optimization hurts one objective, test the combined follow-up that recovers it before adopting the stack. A claimed exceptional trade-off must beat a current public baseline on the same credible benchmark; an unpaired headline is not enough.

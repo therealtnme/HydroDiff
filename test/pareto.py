@@ -50,6 +50,12 @@ def analyze(rows: list[dict]) -> list[dict]:
             or float(row["ms_per_image"]) <= 0
         ):
             raise ValueError("FID must be finite and latency must be finite and positive")
+        try:
+            compute = float(row["compute"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise ValueError("compute must be present, finite, and non-negative") from None
+        if not math.isfinite(compute) or compute < 0:
+            raise ValueError("compute must be present, finite, and non-negative")
         context = tuple(row[k] for k in CONTEXT_KEYS)
         config = json.dumps(row["gen"], sort_keys=True, separators=(",", ":"))
         contexts[context].append((config, row))

@@ -40,6 +40,14 @@ def test_analyze_refuses_unpaired_settings():
         analyze(rows)
 
 
+@pytest.mark.parametrize("compute", [None, float("nan"), float("inf"), -0.1])
+def test_analyze_rejects_invalid_compute_metadata(compute):
+    row = {"model_id": "m", "n": 1, "eval_id": "e", "ref_size": 1, "seed": 1,
+           "gen": {"steps": 4}, "fid": 1, "ms_per_image": 2, "compute": compute}
+    with pytest.raises(ValueError, match="compute"):
+        analyze([row])
+
+
 def test_sampler_study_resume_key_includes_seed():
     assert result_key("dense: steps=16 seed=2", "model", 100, "fixture") != result_key(
         "dense: steps=16 seed=3", "model", 100, "fixture"
