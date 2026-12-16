@@ -267,6 +267,7 @@ The update mask is **not** applied by running the denoiser on every token and re
 At inference, `HydroDiffTokenCache` also reuses the unchanged prompt embedding, per-layer prompt keys/values, and rotary
 angles across denoising steps. A changed prompt or dtype invalidates prompt caches. Exact-output, prompt-invalidation,
 and CFG reuse tests pass; end-to-end latency gain is not yet measured ([details](test/RESEARCH.md)).
+Use `generate(cache_conditioning=False)` or `--gen cache_conditioning=false` as an exact-output benchmark control.
 
 ```text
 All tokens

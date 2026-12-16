@@ -142,6 +142,12 @@ def test_inference_cache_reuses_static_condition_and_invalidates_prompt(make_mod
     model.generate(text=text, text_pool=pool, batch_size=2, steps=4, guidance_scale=2,
                    generator=torch.Generator().manual_seed(0))
     assert embed_calls == [1] and kv_calls == [1] * cfg.num_hidden_layers
+    cached = model.generate(text=text, text_pool=pool, batch_size=2, steps=4, guidance_scale=2,
+                            generator=torch.Generator().manual_seed(0))
+    uncached = model.generate(text=text, text_pool=pool, batch_size=2, steps=4, guidance_scale=2,
+                              cache_conditioning=False, generator=torch.Generator().manual_seed(0))
+    torch.testing.assert_close(cached.images, uncached.images, atol=0, rtol=0)
+    assert embed_calls[0] > 1 and all(count > 1 for count in kv_calls)
     for handle in handles:
         handle.remove()
 

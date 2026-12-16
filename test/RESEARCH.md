@@ -893,6 +893,8 @@ no large run was launched. Inference now caches exact prompt embeddings, per-lay
 test checks exact same-prompt outputs, prompt-change invalidation, and single projection under CFG. It first found that
 inference tensors lack version counters; signatures now retain tensor identity and use version when available. This
 proves correctness/reuse, not end-to-end speed; next benchmark latency and peak memory against a no-cache control.
+`generate(cache_conditioning=False)` now provides that control; a fixed-seed tiny text-conditioned test is bitwise identical
+while confirming projections repeat. Actual speed/memory comparison still requires a useful checkpoint and matched run.
 
 The other ideas are conditional, not immediate fixes. LoRA/few-shot adaptation and Uni-DAD/LogCD distillation need a
 useful pretrained teacher; HydroDiff's current checkpoint is not a useful image generator. Uni-DAD's method uses

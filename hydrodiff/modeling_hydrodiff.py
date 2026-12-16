@@ -132,7 +132,8 @@ class HydroDiffTokenCache:
     not computed still serve as context.
     """
 
-    def __init__(self):
+    def __init__(self, cache_conditioning: bool = True):
+        self.cache_conditioning = cache_conditioning
         self.keys: dict[int, torch.Tensor] = {}
         self.values: dict[int, torch.Tensor] = {}
         self.router_inputs: dict[int, torch.Tensor] = {}
@@ -201,7 +202,7 @@ class HydroDiffAttention(nn.Module):
         if cache is not None:
             k, v = cache.update(self.layer_idx, k, v, index)
         if self.text_kv_proj is not None and text_states is not None:
-            cacheable = cache is not None and not self.training and not torch.is_grad_enabled()
+            cacheable = cache is not None and cache.cache_conditioning and not self.training and not torch.is_grad_enabled()
             cached = cacheable and self.layer_idx in cache.text_keys
             if cached:
                 tk, tv = cache.text_keys[self.layer_idx], cache.text_values[self.layer_idx]
@@ -470,7 +471,7 @@ class HydroDiffModel(HydroDiffPreTrainedModel):
         """
         if grid is None:
             grid = (1, self.config.patches_per_side, self.config.patches_per_side)
-        cacheable = cache is not None and not self.training and not torch.is_grad_enabled()
+        cacheable = cache is not None and cache.cache_conditioning and not self.training and not torch.is_grad_enabled()
         rotary_key = (tuple(grid), str(noisy_tokens.device), noisy_tokens.dtype, self.config.rope_theta,
                       self.config.head_dim, self.config.supports_video)
         cached_rotary = cache.rotary.get(rotary_key) if cacheable else None
@@ -731,6 +732,7 @@ class HydroDiffForImageGeneration(HydroDiffPreTrainedModel):
         reuse_by: str = "uncertainty",
         skip_finished: bool = True,
         refresh_finished: bool = True,
+        cache_conditioning: bool = True,
         generator: torch.Generator | None = None,
         return_masks: bool = False,
         text: torch.Tensor | None = None,
@@ -858,7 +860,7 @@ class HydroDiffForImageGeneration(HydroDiffPreTrainedModel):
         computed = torch.ones(b, n, dtype=torch.bool, device=device)
         evaluations = torch.zeros(b, n, device=device)  # steps in which each token was run while it still had noise
         just_finished = torch.zeros(b, n, dtype=torch.bool, device=device)
-        caches = (HydroDiffTokenCache(), HydroDiffTokenCache())
+        caches = (HydroDiffTokenCache(cache_conditioning), HydroDiffTokenCache(cache_conditioning))
         if guidance_scale is None:
             guidance_scale = cfg.guidance_scale
         if guidance_interval is None:

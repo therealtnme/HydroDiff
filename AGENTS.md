@@ -31,6 +31,7 @@ Build a small, resource-aware image/video generator that accepts text and image 
 - Follow-up: removed `train.py`'s implicit 30-minute stop and replacement sampling; default is one shuffled epoch, with explicit mutually exclusive `--steps` / `--minutes` overrides and resumable permutation/cursor state. Final state is saved even between periodic save intervals. Added unit coverage for full pass and cursor replay. Stream trainer already defaults to one pass with no time/image/byte cap (`--max-bytes=inf`). Do not launch full training merely to validate; no checkpoint/data artifacts are available here. Focused suite now passes 61 tests; CLI help confirms defaults/options; compile and diff checks pass.
 - This turn confirmed trainers were CPU-only. Both trainers, sampler evaluation, text evaluation, and validation now have `--device auto|cpu|cuda|mps|xpu`; datasets stay on host and only active batches transfer. A tiny forward/backward training step on the selected accelerator passed; no full training or backend matrix was run.
 - Inference reuses exact static text embeddings, per-layer text K/V, and rotary angles. Prompt/dtype signatures invalidate text caches; plain CFG keeps paired prompt tensors stable. A test checks exact equality, invalidation, and CFG projection reuse. A full-suite run first exposed missing inference-tensor version counters; cache identity now retains the source tensor. Final focused suite: 63 passed; Python compilation, `git diff --check`, and all changed CLI help commands passed. End-to-end latency gain is not yet measured.
+- Added `generate(cache_conditioning=False)` as an exact-output benchmark control; default remains enabled. A seeded tiny text-conditioned generation matches bitwise between cache on/off, and hooks confirm repeated projections when disabled. This is a correctness/control check, not a speed result.
 
 ## Research reviewed (2026-12-15)
 
@@ -51,7 +52,7 @@ Build a small, resource-aware image/video generator that accepts text and image 
 
 ## Next work, in order
 
-1. Benchmark exact static cache speed/peak memory against a no-cache control on multi-step prompt/image-conditioned inference; preserve the exactness test.
+1. Benchmark static cache speed/peak memory against `cache_conditioning=False` on multi-step prompt/image-conditioned inference; control exactness is tested, real-checkpoint latency remains unknown.
 2. Verify accelerator training end-to-end on each available backend; then add hardware-tested mixed precision only with FP32 controls and finite-gradient checks. Keep CPU FP32.
 3. Establish a useful image baseline against at least 500 fixed diverse prompts, real held-out images, multiple seeds, blind pairwise ratings, object/count/relation diagnostics, peak memory, and wall time. Do not tune on the eval set.
 4. Prioritize a compact RAD-style representation head (teacher-aligned then internally aligned if teacher cost is too high); feed the representation into denoiser conditioning. Compare matched full epochs/seeds, held-out denoise error, prompt adherence, diversity, realism, peak memory and wall time. REPA is a simpler ablation/control. Remove the head if it costs more than it buys.
