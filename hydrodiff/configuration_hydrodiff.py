@@ -125,6 +125,11 @@ class HydroDiffConfig(PreTrainedConfig):
     time_shift: float | int = 1.0
     time_shift_base_tokens: int = 0
     timestep_mean: float | int = 0.0
+    timestep_distribution: str = "logit_normal"
+    timestep_laplace_scale: float | int = 0.5
+    train_route_start: int = 1
+    train_route_end: int = 2
+    train_route_ratio: float | int = 0.0
     hetero_prob: float | int = 0.25
     terminal_prob: float | int = 0.0
     hetero_start: float | int = 0.25
@@ -161,6 +166,20 @@ class HydroDiffConfig(PreTrainedConfig):
             raise ValueError("head_dim must be a multiple of 4 (two rotary axes)")
         if self.prediction_type not in ("x", "v"):
             raise ValueError("prediction_type must be 'x' or 'v'")
+        if self.timestep_distribution not in ("logit_normal", "laplace"):
+            raise ValueError("timestep_distribution must be 'logit_normal' or 'laplace'")
+        if not math.isfinite(float(self.timestep_laplace_scale)) or self.timestep_laplace_scale <= 0:
+            raise ValueError("timestep_laplace_scale must be finite and > 0")
+        if not 0 <= self.train_route_ratio < 1:
+            raise ValueError("train_route_ratio must be in [0, 1)")
+        if self.train_route_ratio:
+            if not 0 <= self.train_route_start <= self.train_route_end < self.num_hidden_layers:
+                raise ValueError("training route layers must be valid and ordered")
+            midpoint = self.num_hidden_layers // 2 - 1
+            if self.train_route_start <= midpoint < self.train_route_end:
+                raise ValueError("training routes cannot cross the feature midpoint")
+            if self.long_skips:
+                raise ValueError("training routes currently require long_skips=False")
         if self.num_experts and not 0 < self.num_experts_per_tok <= self.num_experts:
             raise ValueError("num_experts_per_tok must be in [1, num_experts]")
         if self.moe_routing not in ("token", "image", "time"):

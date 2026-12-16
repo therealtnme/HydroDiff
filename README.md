@@ -397,6 +397,11 @@ threads and supported PyTorch accelerator allocations at half the resources avai
 These resource-sharing safeguards do not end or shorten training. `sampler_study.py` starts one worker by default and
 divides the cap across workers if increased. The accelerator path uses standard PyTorch device APIs; actual speed and
 support still depend on installed PyTorch/backend versions.
+Training can opt into Laplace log-SNR sampling with `--set timestep_distribution=laplace timestep_laplace_scale=0.5`;
+the default logit-normal schedule is unchanged pending a matched HydroDiff quality comparison.
+TREAD-like training compute can be tested with `--set train_route_ratio=0.5 train_route_start=3 train_route_end=4`
+on the six-layer preset. It is disabled by default, trains normally through all data, and has only a tiny speed check so
+far; quality on a useful image task is unknown. Routes cannot cross the feature midpoint or use `long_skips`.
 Set `HYDRODIFF_RESOURCE_FRACTION` below `0.5` for a smaller budget. PyTorch's accelerator limit applies to its caching
 allocator; it is not a complete operating-system memory limit. Python callers can apply the policy before model load:
 `from hydrodiff.resources import configure_torch_resources; configure_torch_resources(torch)`.
@@ -415,6 +420,10 @@ Current product references include the [MiniMax H3-Image release](https://www.mi
 For data selection see [D²C](https://openaccess.thecvf.com/content/CVPR2026/papers/Huang_Accelerating_Diffusion_Model_Training_under_Minimal_Budgets_A_Condensation-Based_Perspective_CVPR_2026_paper.pdf)
 and [LD-Diffusion](https://proceedings.mlr.press/v267/zhang25z.html); for motion-aware video ideas see
 [VideoJAM](https://arxiv.org/abs/2502.02492) and the [LTX-2 report](https://arxiv.org/abs/2601.03233).
+The [ICCV 2025 noise-schedule study](https://openaccess.thecvf.com/content/ICCV2025/papers/Hang_Improved_Noise_Schedule_for_Diffusion_Training_ICCV_2025_paper.pdf)
+reports gains from concentrating log-SNR samples near zero; the Laplace option is an unverified HydroDiff experiment.
+The [TREAD study](https://openaccess.thecvf.com/content/ICCV2025/papers/Krause_TREAD_Token_Routing_for_Efficient_Architecture-agnostic_Diffusion_Training_ICCV_2025_paper.pdf)
+temporarily routes tokens around layer ranges during training; transfer remains untested here.
 For this code's accelerator APIs see [PyTorch MPS](https://docs.pytorch.org/docs/stable/notes/mps.html) and
 [CUDA allocator limits](https://docs.pytorch.org/docs/stable/generated/torch.cuda.set_per_process_memory_fraction.html).
 The separate [Hydrogen model](https://github.com/therealtnme/Hydrogen_v0.5) contains GQA, bounded cache, and local

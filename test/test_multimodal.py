@@ -265,6 +265,51 @@ def test_terminal_prob_trains_some_images_at_pure_noise():
     assert torch.isfinite(out.loss)
 
 
+def test_laplace_log_snr_schedule_is_reproducible_and_centered():
+    with pytest.raises(ValueError, match="timestep_distribution"):
+        HydroDiffConfig.from_preset("hydrodiff-s", **TINY, timestep_distribution="unknown")
+    with pytest.raises(ValueError, match="timestep_laplace_scale"):
+        HydroDiffConfig.from_preset("hydrodiff-s", **TINY, timestep_laplace_scale=0)
+    base = make(hetero_prob=0)
+    explicit_default = make(hetero_prob=0, timestep_distribution="logit_normal")
+    g = lambda: torch.Generator().manual_seed(91)  # noqa: E731
+    assert torch.equal(base.sample_timesteps(64, "cpu", generator=g()),
+                       explicit_default.sample_timesteps(64, "cpu", generator=g()))
+    laplace = make(hetero_prob=0, timestep_distribution="laplace", timestep_laplace_scale=0.5)
+    t = laplace.sample_timesteps(4096, "cpu", generator=g(), num_tokens=1).flatten()
+    assert torch.isfinite(t).all() and (t > 0).all() and (t < 1).all()
+    assert abs(t.median().item() - 0.5) < 0.03
+    assert ((t >= 0.4) & (t <= 0.6)).float().mean() > 0.45
+    laplace.train()(torch.randn(2, 3, 16, 16).clamp(-1, 1)).loss.backward()
+    assert all(p.grad is None or torch.isfinite(p.grad).all() for p in laplace.parameters())
+
+
+def test_training_route_restores_tokens_and_backpropagates():
+    with pytest.raises(ValueError, match="feature midpoint"):
+        HydroDiffConfig.from_preset("hydrodiff-s", **TINY, train_route_ratio=0.5, train_route_start=0, train_route_end=1)
+    with pytest.raises(ValueError, match="long_skips"):
+        HydroDiffConfig.from_preset("hydrodiff-s", **TINY, long_skips=True, train_route_ratio=0.5,
+                                   train_route_start=0, train_route_end=0)
+    route = make(train_route_start=0, train_route_end=0, train_route_ratio=0.5).train()
+    seen = [[] for _ in route.model.layers]
+    handles = [layer.self_attn.qkv_proj.register_forward_pre_hook(
+        lambda _, args, i=i: seen[i].append(args[0].shape[1])
+    ) for i, layer in enumerate(route.model.layers)]
+    output = route(torch.randn(2, 3, 16, 16).clamp(-1, 1))
+    output.loss.backward()
+    assert seen == [[8, 8], [16, 16]]  # self-conditioning performs a no-grad preview and the trained pass
+    assert output.prediction.shape == (2, 16, route.config.patch_dim)
+    assert all(p.grad is None or torch.isfinite(p.grad).all() for p in route.parameters())
+    route.eval()
+    for values in seen:
+        values.clear()
+    with torch.no_grad():
+        route(torch.randn(2, 3, 16, 16).clamp(-1, 1))
+    assert seen == [[16], [16]]
+    for handle in handles:
+        handle.remove()
+
+
 def test_dynamic_resolution_shift_follows_image_size():
     fixed = make(time_shift=3)
     assert fixed.config.shift_for(4) == fixed.config.shift_for(400) == 3

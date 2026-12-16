@@ -507,10 +507,35 @@ class HydroDiffModel(HydroDiffPreTrainedModel):
         if self.self_cond_embed is not None and self_cond is not None:
             hidden_states = hidden_states + self.self_cond_embed(self_cond)
         skips, features = [], None
+        route_active = False
+        route_hidden = route_indices = active_indices = route_reference = None
+        route_modulation = route_cos = route_sin = route_timesteps = None
+        route_enabled = self.training and self.config.train_route_ratio > 0 and index is None and cache is None
         for i, layer in enumerate(self.layers):
+            if route_enabled and i == self.config.train_route_start:
+                b, n, _ = hidden_states.shape
+                routed = min(n - 1, max(1, round(n * self.config.train_route_ratio)))
+                order = torch.rand(b, n, device=hidden_states.device).argsort(-1)
+                route_indices, active_indices = order[:, :routed], order[:, routed:]
+                route_reference = hidden_states
+                route_hidden = gather_tokens(hidden_states, route_indices)
+                hidden_states = gather_tokens(hidden_states, active_indices)
+                route_modulation = gather_tokens(modulation, active_indices)
+                route_cos, route_sin = cos.squeeze(0)[active_indices].unsqueeze(-3), sin.squeeze(0)[active_indices].unsqueeze(-3)
+                route_timesteps = gather_tokens(timesteps, active_indices)
+                route_active = True
             skip = skips.pop() if layer.skip_proj is not None else None
             if i not in skip_layers:
-                hidden_states = layer(hidden_states, modulation, cos, sin, timesteps, index, cache, skip, text_states)
+                if route_active:
+                    hidden_states = layer(hidden_states, route_modulation, route_cos, route_sin, route_timesteps,
+                                          None, None, skip, text_states)
+                else:
+                    hidden_states = layer(hidden_states, modulation, cos, sin, timesteps, index, cache, skip, text_states)
+            if route_active and i == self.config.train_route_end:
+                full = route_reference.new_zeros(route_reference.shape)
+                full = full.scatter(1, active_indices[..., None].expand_as(hidden_states), hidden_states)
+                full = full.scatter(1, route_indices[..., None].expand_as(route_hidden), route_hidden)
+                hidden_states, route_active = full, False
             if self.config.long_skips and i < len(self.layers) // 2:
                 skips.append(hidden_states)
             if i == len(self.layers) // 2 - 1:
@@ -546,7 +571,14 @@ class HydroDiffForImageGeneration(HydroDiffPreTrainedModel):
         """
         cfg = self.config
         n = cfg.num_patches if num_tokens is None else num_tokens
-        q = 1 - torch.sigmoid(torch.randn(batch, 1, device=device, generator=generator) + cfg.timestep_mean)
+        if cfg.timestep_distribution == "laplace":
+            # Sample log SNR from Laplace(mu=-2*mean, b), then invert lambda=2*log((1-t)/t).
+            u = torch.rand(batch, 1, device=device, generator=generator).clamp(1e-7, 1 - 1e-7)
+            centered = u - 0.5
+            log_snr = -2 * cfg.timestep_mean - cfg.timestep_laplace_scale * torch.sign(centered) * torch.log1p(-2 * centered.abs())
+            q = 1 - torch.sigmoid(-log_snr / 2)
+        else:
+            q = 1 - torch.sigmoid(torch.randn(batch, 1, device=device, generator=generator) + cfg.timestep_mean)
         rate = 1 + (cfg.max_rate - 1) * torch.rand(batch, n, device=device, generator=generator)
         hetero = torch.rand(batch, 1, device=device, generator=generator) < cfg.hetero_prob
         rate = torch.where(hetero, rate, torch.ones_like(rate))
