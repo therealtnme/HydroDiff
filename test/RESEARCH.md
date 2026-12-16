@@ -6,6 +6,8 @@ Pareto result ingestion now requires compute metadata to be present, finite, and
 
 Conditioning-cache screening: same random-initialized 2-layer, 64-wide text-conditioned model, 16×16 image, 16 steps, fixed prompt/seed; 2 warmups then 5 alternating timed runs per setting. Cached and uncached outputs were bitwise equal. CPU (one thread): median 7.954 ms cached vs 9.298 ms uncached (14.5% lower). MPS: 37.035 ms vs 46.422 ms (20.2% lower; synchronized). Retain the existing default-on cache. These tiny-model measurements can be dominated by fixed overhead and do not establish speed on a trained checkpoint, larger image/video, or batch; test those before claiming general gains. CUDA and XPU were unavailable.
 
+MPS training smoke: a 1-layer, width-32, batch-1 real HydroDiff training forward/backward produced finite loss and gradients in FP32 and under FP16/BF16 autocast. This establishes basic operator-path viability only; no matched FP32 accuracy, optimizer/resume, throughput, peak memory, or convergence comparison was run. CUDA and XPU were unavailable.
+
 ## Pareto measurement and new hypotheses (2026-12-15)
 
 The project now treats quality and latency as separate objectives. A point is dominated only when another point is no worse on both and strictly better on one. Keep all non-dominated settings; do not silently trade away the best quality or speed option. If an optimization hurts one objective, test the combined follow-up that recovers it before adopting the stack. A claimed exceptional trade-off must beat a current public baseline on the same credible benchmark; an unpaired headline is not enough.
