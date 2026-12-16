@@ -86,6 +86,9 @@ def sample(model, n, batch, seed, gen):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
+    ap.add_argument(
+        "--model-id", default="checkpoint", help="path-free checkpoint label stored in results"
+    )
     ap.add_argument("--n", type=int, default=5000)
     ap.add_argument("--batch", type=int, default=250)
     ap.add_argument("--seed", type=int, default=0)
@@ -93,8 +96,15 @@ def main():
     ap.add_argument("--compare", action="store_true", help="also report PSNR against a dense sampler, same seeds")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--data", default="/home/user/data/cifar10_train.npz")
-    ap.add_argument("--ref", default="/home/user/data/fid_ref_train10k.npz", help="reference statistics, computed once and cached: delete the file after changing --data or --ref-size")
+    ap.add_argument(
+        "--ref", default="/home/user/data/fid_ref_train10k.npz",
+        help="reference statistics, computed once and cached: delete the file after changing --data or --ref-size",
+    )
     ap.add_argument("--ref-size", type=int, default=10000)
+    ap.add_argument(
+        "--eval-id", default="default",
+        help="opaque label shared by runs using the same data and FID reference; avoids storing local paths",
+    )
     ap.add_argument("--save-grid", default=None, help="write the first 100 samples as a PNG grid")
     ap.add_argument("--results", default=None, help="append the result as a JSON line to this file")
     ap.add_argument("--tag", default="")
@@ -108,8 +118,21 @@ def main():
     if "guide" in sampler_args:  # autoguidance: guide=<checkpoint of a weaker model>
         sampler_args["guide_model"] = HydroDiffForImageGeneration.from_pretrained(sampler_args.pop("guide")).eval()
     images, compute, seconds = sample(model, args.n, args.batch, args.seed, sampler_args)
-    result = dict(tag=args.tag, ckpt=args.ckpt, n=args.n, gen=gen, compute=round(compute, 4),
-                  ms_per_image=round(1000 * seconds / args.n, 3))
+    model_id = args.model_id
+    result_gen = dict(gen)
+    if "guide" in result_gen:
+        result_gen["guide"] = os.path.basename(os.path.normpath(str(result_gen["guide"])))
+    result = dict(
+        tag=args.tag,
+        model_id=model_id,
+        n=args.n,
+        seed=args.seed,
+        eval_id=args.eval_id,
+        ref_size=args.ref_size,
+        gen=result_gen,
+        compute=round(compute, 4),
+        ms_per_image=round(1000 * seconds / args.n, 3),
+    )
     if args.compare:  # same steps, solver and guidance; every token computed in every step
         dense_gen = {k: v for k, v in gen.items() if k in ("steps", "solver", "guidance_scale")}
         dense_gen["adaptive"] = False

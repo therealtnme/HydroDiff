@@ -147,6 +147,19 @@ Every idea was measured on CIFAR-10 (32x32, class-conditional) with the 3M-param
 | Self-conditioning | The model gets its previous clean-image estimate as an input: 30.36 / 30.48 against 31.86 / 31.50 with the default guidance at 12,000 steps (level at 24,000 steps), free at sampling time. Contrastive flow matching (4 FID worse), a dispersive loss (15 FID worse), v-prediction and high-noise training (from MOSS-Image) did not help. Training twice as long gave 27.45 / 27.20, four times as long 25.23 / 25.14; a longer EMA did not help. | Default in every preset |
 | `min_token_steps` (new) | No token may take fewer steps than this (16 with Euler, 10 with DPM-Solver; `reuse` always keeps 16 evaluations); prevents the quality loss of fast tokens on too coarse a time grid. | Default |
 
+### Compare speed and quality
+
+Use matched seeds and the same checkpoint, sample count, data, and FID reference. At least three seeds are a useful first check; keep the result log and compare the frontier, not one hand-picked run:
+
+```bash
+python test/sampler_study.py --ckpt runs/final/ema --n 2000 --workers 1 --results runs/pareto.jsonl \
+  "dense: steps=16 adaptive=false seed=0" "dense: steps=16 adaptive=false seed=1" "dense: steps=16 adaptive=false seed=2" \
+  "adaptive: steps=16 adaptive=true seed=0" "adaptive: steps=16 adaptive=true seed=1" "adaptive: steps=16 adaptive=true seed=2"
+python test/pareto.py runs/pareto.jsonl
+```
+
+FID is the quality proxy here; lower FID and lower milliseconds per image are better. A frontier point is kept when neither metric can improve without worsening the other. FID is noisy at small sample counts, so this is screening, not proof of a gain. Text/video work also needs prompt correctness, human review, and temporal metrics; FID alone is not enough.
+
 ### Final model
 
 `hydrodiff-s` with the default configuration, trained for 12,000 steps (DPM-Solver; FID with 2,000 samples on two sampling seeds; speed measured alone, batches of 250):
@@ -371,7 +384,7 @@ can be loaded through the standard Auto API.
 
 ```bash
 bash test/setup_bench.sh                       # packages, CIFAR-10 as .npz, InceptionV3 weights for FID
-python test/train.py --preset hydrodiff-s --steps 12000 --threads 4 --out runs/final
+python test/train.py --preset hydrodiff-s --steps 12000 --out runs/final
 python test/validate.py runs/final/ema
 python test/evaluate.py --ckpt runs/final/ema --n 2000                                  # default sampler
 python test/evaluate.py --ckpt runs/final/ema --n 2000 --gen steps=16 adaptive=false     # dense baseline

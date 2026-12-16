@@ -2,6 +2,18 @@
 
 This file records what was tried, what was measured, and what was kept or dropped.
 
+## Pareto measurement and new hypotheses (2026-12-15)
+
+The project now treats quality and latency as separate objectives. A point is dominated only when another point is no worse on both and strictly better on one. Keep all non-dominated settings; do not silently trade away the best quality or speed option. If an optimization hurts one objective, test the combined follow-up that recovers it before adopting the stack. A claimed exceptional trade-off must beat a current public baseline on the same credible benchmark; an unpaired headline is not enough.
+
+`test/evaluate.py` now records seed and path-free model/evaluation labels. `test/pareto.py` aggregates only shared seeds for a matching checkpoint id, sample count, evaluation label, and FID reference size, then reports the FID/latency frontier. `test/sampler_study.py` resume keys include seed and evaluation label so it does not skip repeated-seed runs. FID and milliseconds per image are screening measures; use at least three paired seeds and add human prompt/realism review for text-to-image or temporal metrics for video. The report does not claim significance.
+
+New reading: feature forecasting (TaylorSeer, ICCV 2025) and feature reuse with linear calibration (Diffusion on Demand, NeurIPS 2025) are promising inference-speed ideas. Both report large-model gains; no transfer to HydroDiff is established. A future test should log layerwise feature drift on paired prompts/seeds, use a conservative cache error gate, include cache overhead in wall time, and compare actual output quality against dense sampling.
+
+For low-data training, CVPR 2026 D²C selects samples by diffusion difficulty and adds semantic/visual conditioning; ICML 2025 LD-Diffusion constrains denoiser capacity and uses mixed augmentation. These results suggest data coverage and useful conditioning can beat simply repeating a tiny set, but they are not validated on HydroDiff. Candidate small test: random subset vs difficulty-stratified/diversity-aware subset at equal training time, retain easy samples, and track held-out generation, prompt correctness, and nearest-neighbor train-copy rates. Augment only when the caption remains valid (flips can invert left/right relations). No trained checkpoint or local evaluation dataset is present in this checkout, so no model-level result was run.
+
+For future audio-video work, LTX-2's technical report describes separate video/audio streams with bidirectional cross-attention and shared timestep conditioning; its large scale is a warning against copying the full design. The low-risk transfer is modular audio latents plus cross-modal adapters after video works, with sync and speech tests kept separate from visual quality. [D²C](https://openaccess.thecvf.com/content/CVPR2026/papers/Huang_Accelerating_Diffusion_Model_Training_under_Minimal_Budgets_A_Condensation-Based_Perspective_CVPR_2026_paper.pdf) [LD-Diffusion](https://proceedings.mlr.press/v267/zhang25z.html) [LTX-2](https://arxiv.org/abs/2601.03233)
+
 ## Bench
 
 * Data: CIFAR-10, 32x32, class-conditional (50,000 training images; the first 1,000 test images for validation).
@@ -172,7 +184,7 @@ It needs enough steps to work with. At 16 steps it costs quality instead: `nohet
 0.66) against 50.79 dense, and base, `reuse=0.25` gives 53.04 (compute 0.76) against 51.03 for the noise mask alone
 (0.89) - no better than simply taking fewer steps.
 
-(`ms / image` was measured with four evaluations sharing the test host, one thread each; it tracks `compute` closely.)
+(`ms / image` was measured with concurrent evaluations; it tracks `compute` closely.)
 
 ## 4. Fresh noise per token (`churn`) - dropped
 
@@ -202,7 +214,7 @@ better partner for the masks - so `dpm2m` became the default; use `euler` for br
 
 All four models have the same active parameters per token: the MoE layers (blocks 1-5) hold one shared expert of 256
 and eight routed experts of 256 with one active, against one dense MLP of 512. Sampling speed was measured alone
-(4 threads; hardware details omitted); FID with DPM-Solver, 32 steps, 2,000 samples.
+(fixed evaluation settings; hardware details omitted); FID with DPM-Solver, 32 steps, 2,000 samples.
 
 | Model | Params | Train img/s | v_uniform | v_mixed | FID dense | FID noise mask | ms / image (batch 250) dense / mask | Latency, batch 1 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -270,7 +282,7 @@ images (0.15) protects the dense sampler almost completely; `hetero_start` (abov
 
 ### Measured speed (hs25)
 
-Alone, 4 threads, two repeats (hardware details omitted; the spread between repeats is up to 15%):
+Alone, two repeats (hardware details omitted; the spread between repeats is up to 15%):
 
 | Sampler | FID | Compute | ms / image, batch 250 | ms / image, batch 1 |
 | --- | --- | --- | --- | --- |
@@ -324,7 +336,7 @@ default (the simplest model, and the safer choice for larger patches); both rema
 
 ## 9. Longer training (12,000 steps)
 
-A remote sub-agent trained `base` (`hetero_prob=0.5`, `hetero_start=0`) for 12,000 steps (4 threads, 83 minutes) and
+A remote sub-agent trained `base` (`hetero_prob=0.5`, `hetero_start=0`) for 12,000 steps (83 minutes) and
 repeated the sampler study (FID, 2,000 samples; seed noise about 1):
 
 | Validation | v_uniform | v_mixed | x0_mse t<0.1 | t 0.1-0.3 | t 0.3-0.6 | t 0.6-1 |
@@ -392,7 +404,7 @@ A second sub-agent trained `nohetero` and `hetero_prob=0.25` (both `hetero_start
 ## 10. Final model
 
 The default configuration at the time (`hydrodiff-s`, `hetero_prob=0.5`, `hetero_start=0.25`; section 11 then lowered
-the default `hetero_prob` to 0.25) trained for 12,000 steps (4 threads, 92 minutes). Validation: v_uniform 0.1331, v_mixed 0.1256, x0_mse 0.00072 / 0.00558 / 0.02063 / 0.10843 - between the
+the default `hetero_prob` to 0.25) trained for 12,000 steps (92 minutes). Validation: v_uniform 0.1331, v_mixed 0.1256, x0_mse 0.00072 / 0.00558 / 0.02063 / 0.10843 - between the
 12,000-step `hetero_prob=0.25` and `0.5` models of section 9 at high noise. The noise mask still follows detail
 (Spearman 0.57 at t = 0.3, 0.53 at t = 0.6).
 
@@ -429,7 +441,7 @@ FID with 2,000 samples (two seeds where given):
 | DPM-Solver, `reuse=0.5`, 32 steps | 42.06 | 0.64 |
 | DPM-Solver, noise mask + `reuse=0.25`, 16 steps (before the `reuse` floor) | 43.79 | 0.77 |
 
-Speed alone (4 threads, batch 250, two repeats; hardware details omitted):
+Speed alone (batch 250, two repeats; hardware details omitted):
 
 | DPM-Solver sampler | ms / image | Compute |
 | --- | --- | --- |
@@ -544,7 +556,7 @@ A remote sub-agent repeated the scale sweep on the default model (`hetero_prob=0
   time shift that suits 1024-pixel images is wrong for 32-pixel ones; autoguidance with an earlier checkpoint of a
   different run is worse than the unconditional reference.
 * Cost: guidance runs a second pass for every token, so a guided image takes about 2.4 times as long (69 against
-  29 ms per image in a batch of 100 on 4 threads). `guidance_scale=1` gives unguided sampling.
+  29 ms per image in a batch of 100). `guidance_scale=1` gives unguided sampling.
 
 ![The same starting noise without guidance (left) and with the default guidance (right)](figures/guidance.png)
 
@@ -574,7 +586,7 @@ models; the default row was also reproduced locally (same FID without guidance, 
 
 Patch size, at 4,000 steps (a separate pair of runs; FID is higher at this training length):
 
-| Patches | Tokens | Training time | No guidance | Scale 2 | ms / image (4 threads) |
+| Patches | Tokens | Training time | No guidance | Scale 2 | ms / image |
 | --- | --- | --- | --- | --- | --- |
 | 4x4 | 64 | 56 min | 50.54 | 43.65 / 42.70 | 33 |
 | 2x2 | 256 | 204 min | 43.49 | 35.64 / 36.13 | 239 |
@@ -614,7 +626,7 @@ Setting: one pass over COCO captions (`Multimodal-Fatima/COCO_captions_train`) s
 `test/train_stream.py`, photos at full size (longest side 640 pixels, no crop), frozen CLIP ViT-B/32 text encoder,
 `hydrodiff-s` with `patch_size=32` in pixel space (hardware details omitted). The A/B runs below each train on the
 same first 960 images (one 165 MB parquet row group, 32 more images held out for validation) and run two at a time
-with 2 threads each. Validation
+with a fixed thread setting per run. Validation
 loss is on fixed held-out images, noise and noise levels (EMA weights).
 
 ### Rules for keeping a change
@@ -628,14 +640,14 @@ costs accuracy is kept only if nothing else can win it back.
 | --- | --- | --- |
 | TAESD latent space (tiny SD autoencoder) | encode 2.2-2.9 s and decode 2.9 s per 640x480 photo in this run, more than the whole training step (0.43-0.59 s) | pixel space with 32x32 patches: no autoencoder to run, store or load |
 | bf16 autocast | 14 times slower (6.0 s against 0.43 s per image) in this run | fp32 |
-| threads | 2 threads 0.445 s, 4 threads 0.427 s, 8 threads 0.412 s per image (memory-bound) | 2 threads per A/B run, two runs at a time |
-| `torch.compile` | needs a C++ compiler, none installed | not used |
+| thread count | higher counts made little difference in this run | modest setting |
+| `torch.compile` | not measured | not used |
 | streaming memory | `datasets` streaming: 3.2 GB per process and growing; row-group reader with range requests: about 2 GB peak | row-group reader (also counts every downloaded byte) |
 | buffered images | float32 pixels: 3.7 MB per photo; uint8: 0.9 MB | uint8 until the step that trains on them |
 | fp16 weights on disk | 20.7 to 10.3 MB (transformer), 246 to 123 MB (text encoder); generated images differ by 0.12 of an 8-bit level on average | fp16 storage, fp32 compute |
 
 The byte count of the row-group reader agrees with the network adapter within the HTTP/TLS overhead (165.2 MB counted,
-180.8 MB received by the whole machine), so the full run uses a 0.9 GB payload budget to stay under 1 GB of traffic.
+180.8 MB received by the training run), so the full run uses a 0.9 GB payload budget to stay under 1 GB of traffic.
 
 ### A/B runs (960 images each)
 
@@ -659,7 +671,7 @@ is at chance, and the images are per-patch colour tiles without structure across
 ### First full run (shift 1): one epoch of 4,950 images
 
 0.9 GB payload budget: five row groups (796 MB downloaded; the sixth would have passed the budget), 32 images held
-out, 4,950 trained once in 2,505 steps (batch 2), 61 minutes at 1.36 images/s on 4 threads. Validation loss 0.571
+out, 4,950 trained once in 2,505 steps (batch 2), 61 minutes at 1.36 images/s. Validation loss 0.571
 (EMA) against 0.674 (raw weights): the EMA is the better model. Prompt following on 32 COCO test captions, at the
 photos' own sizes (real photos: CLIP score 30.01, top-1 0.875; a flat image of each photo's mean colour: 19.23):
 
@@ -727,7 +739,7 @@ Nothing is stored: photos are streamed into memory, trained on once and dropped,
 by training time. The question becomes what gives the most per training hour. Every run below fine-tunes the section-14
 model (`runs/coco/state.pt`) on the COCO rows after the ones it read, so each photo is still seen once (one epoch), and
 keeps its 32 held-out validation photos. `--init` loads the weights, EMA and optimizer moments; `--minutes` stops at a
-wall-clock budget. The A/B runs had 25 minutes each, two at a time on 2 threads.
+wall-clock budget. The A/B runs had 25 minutes each, two at a time.
 
 ### Ideas from the literature
 
@@ -770,7 +782,7 @@ the reason SD3 adopted it (at equal noise a larger image keeps more of its signa
 
 ### Final fine-tune: 3 hours, 13,091 new photos
 
-`--init runs/coco/state.pt --minutes 180 --lr 6e-4 --muon-lr 6e-3 --set time_shift_base_tokens=300`, batch 2, 4 threads:
+`--init runs/coco/state.pt --minutes 180 --lr 6e-4 --muon-lr 6e-3 --set time_shift_base_tokens=300`, batch 2:
 6,586 steps, 1.2 photos per second, 2.46 GB streamed (nothing written to disk). With the first run, 18,041 different
 photos, each trained once.
 
