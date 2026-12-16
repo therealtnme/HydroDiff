@@ -304,10 +304,17 @@ def test_training_route_restores_tokens_and_backpropagates():
     for values in seen:
         values.clear()
     with torch.no_grad():
-        route(torch.randn(2, 3, 16, 16).clamp(-1, 1))
+        images = torch.randn(2, 3, 16, 16).clamp(-1, 1)
+        route_out = route(images, timesteps=torch.full((2, 16), 0.4), noise=torch.zeros(2, 16, 48))
     assert seen == [[16], [16]]
     for handle in handles:
         handle.remove()
+    dense = make(train_route_ratio=0).eval()
+    with torch.no_grad():
+        dense_out = dense(images, timesteps=torch.full((2, 16), 0.4), noise=torch.zeros(2, 16, 48))
+    torch.testing.assert_close(route_out.prediction, dense_out.prediction, atol=0, rtol=0)
+    restored_config = HydroDiffConfig.from_dict(route.config.to_dict())
+    assert (restored_config.train_route_start, restored_config.train_route_end, restored_config.train_route_ratio) == (0, 0, 0.5)
 
 
 def test_dynamic_resolution_shift_follows_image_size():
