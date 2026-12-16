@@ -382,6 +382,13 @@ can be loaded through the standard Auto API.
 
 ## Training
 
+Training and evaluation commands cap CPU threads and PyTorch accelerator allocations at half the resources available
+to the process. `train_stream.py` also limits its image buffer to half of detected free host memory, with the image
+count as a second cap. `sampler_study.py` starts one worker by default and divides the cap across workers if increased.
+Set `HYDRODIFF_RESOURCE_FRACTION` below `0.5` for a smaller budget. PyTorch's accelerator limit applies to its caching
+allocator; it is not a complete operating-system memory limit. Python callers can apply the policy before model load:
+`from hydrodiff.resources import configure_torch_resources; configure_torch_resources(torch)`.
+
 ```bash
 bash test/setup_bench.sh                       # packages, CIFAR-10 as .npz, InceptionV3 weights for FID
 python test/train.py --preset hydrodiff-s --steps 12000 --out runs/final

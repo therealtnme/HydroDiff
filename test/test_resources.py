@@ -1,0 +1,69 @@
+from types import SimpleNamespace
+
+import pytest
+
+from hydrodiff.resources import (
+    configure_torch_resources,
+    cpu_thread_budget,
+    memory_buffer_budget,
+    split_worker_budget,
+)
+
+
+def test_cpu_threads_are_capped_at_half(monkeypatch):
+    import hydrodiff.resources as resources
+
+    monkeypatch.setattr(resources, "available_cpu_count", lambda: 10)
+    calls = []
+    torch = SimpleNamespace(set_num_threads=calls.append)
+    budget = configure_torch_resources(torch, requested_threads=9)
+    assert calls == [5]
+    assert budget.cpu_threads == 5
+    assert budget.fraction == 0.5
+
+
+def test_accelerator_allocator_is_capped(monkeypatch):
+    import hydrodiff.resources as resources
+
+    monkeypatch.setattr(resources, "available_cpu_count", lambda: 4)
+    limits = []
+    cuda = SimpleNamespace(is_available=lambda: True, set_per_process_memory_fraction=limits.append)
+    torch = SimpleNamespace(set_num_threads=lambda _: None, cuda=cuda)
+    budget = configure_torch_resources(torch)
+    assert limits == [0.5]
+    assert budget.accelerator == "cuda"
+
+
+def test_old_accelerator_api_keeps_cpu_budget_and_warns(monkeypatch):
+    import hydrodiff.resources as resources
+
+    monkeypatch.setattr(resources, "available_cpu_count", lambda: 2)
+    mps = SimpleNamespace(is_available=lambda: True)
+    torch = SimpleNamespace(
+        set_num_threads=lambda _: None,
+        cuda=SimpleNamespace(is_available=lambda: False),
+        backends=SimpleNamespace(mps=mps),
+        mps=SimpleNamespace(),
+    )
+    with pytest.warns(RuntimeWarning, match="cannot cap the MPS allocator"):
+        budget = configure_torch_resources(torch)
+    assert budget.cpu_threads == 1
+    assert budget.accelerator is None
+
+
+def test_memory_buffer_uses_half_available_ram():
+    assert memory_buffer_budget(available=10_000) == 5_000
+    assert memory_buffer_budget(available=0) is None
+
+
+def test_concurrent_workers_share_cpu_and_accelerator_budgets():
+    budget = split_worker_budget(workers=8, fraction=0.5, available_cpus=8)
+    assert budget.workers == 4
+    assert budget.threads_per_worker == 1
+    assert budget.fraction_per_worker == 0.125
+
+
+def test_minimum_cpu_and_fraction_validation():
+    assert cpu_thread_budget(available=1) == 1
+    with pytest.raises(ValueError, match="resource fraction"):
+        cpu_thread_budget(fraction=0.75, available=8)

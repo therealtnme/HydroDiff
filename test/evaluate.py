@@ -23,6 +23,7 @@ from scipy import linalg
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffForImageGeneration  # noqa: E402
+from hydrodiff.resources import configure_torch_resources  # noqa: E402
 
 
 def parse_value(v: str):
@@ -94,7 +95,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--gen", nargs="*", default=[])
     ap.add_argument("--compare", action="store_true", help="also report PSNR against a dense sampler, same seeds")
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
     ap.add_argument("--data", default="/home/user/data/cifar10_train.npz")
     ap.add_argument(
         "--ref", default="/home/user/data/fid_ref_train10k.npz",
@@ -110,7 +111,7 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--no-fid", action="store_true", help="only time the sampler")
     args = ap.parse_args()
-    torch.set_num_threads(args.threads)
+    configure_torch_resources(torch, args.threads)
 
     gen = {k: parse_value(v) for k, v in (kv.split("=", 1) for kv in args.gen)}
     model = HydroDiffForImageGeneration.from_pretrained(args.ckpt).eval()

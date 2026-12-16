@@ -8,8 +8,8 @@ the patch size, at most half a patch).
 * Rows are read one parquet row group at a time with range requests, only the image and caption columns, and every
   byte downloaded is counted (metadata and validation images included). The stream stops before the row group that
   would take the download past `--max-bytes`, or at `--limit-images`.
-* Images are batched by size (`--batch` per size; a buffer of `--buffer` images flushes its largest size when full,
-  and everything left over is trained at the end), so no image is padded, cropped or dropped.
+* Images are batched by size (`--batch` per size; a buffer of `--buffer` images or half the detected free host memory
+  flushes its largest size, and everything left over is trained at the end), so no image is padded, cropped or dropped.
 * Each image is trained with one of its captions, picked at random; the text encoder is frozen and runs on the fly.
 * Validation: the first `--val-size` streamed images are held out (never trained on); fixed noise and noise levels,
   as in test/train.py.
@@ -38,6 +38,7 @@ from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import patchify  # noqa: E402
 from hydrodiff.optimization_hydrodiff import build_optimizers, lr_factor, set_lr_factor  # noqa: E402
 from hydrodiff.pipeline_hydrodiff import HydroDiffPipeline, pil_to_tensor  # noqa: E402
+from hydrodiff.resources import configure_torch_resources, memory_buffer_budget  # noqa: E402
 
 
 def parse_value(v: str):
@@ -219,12 +220,12 @@ def main():
     ap.add_argument("--ema", type=float, default=0.999)
     ap.add_argument("--eval-every", type=int, default=100)
     ap.add_argument("--save-every", type=int, default=50)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--save-pipeline", action="store_true", help="also save a ready-to-use pipeline (with text encoder)")
     args = ap.parse_args()
 
-    torch.set_num_threads(args.threads)
+    resource_budget = configure_torch_resources(torch, args.threads)
     torch.manual_seed(args.seed)
     rng = random.Random(args.seed)
     os.makedirs(args.out, exist_ok=True)
@@ -279,7 +280,8 @@ def main():
     log = open(os.path.join(args.out, "log.jsonl"), "a")
     start = time.time() - elapsed0
     buckets: dict[tuple[int, int], list] = {}
-    buffered, seen_loss = 0, []
+    buffered, buffered_bytes, seen_loss = 0, 0, []
+    buffer_byte_limit = memory_buffer_budget(resource_budget.fraction) if len(val) >= args.val_size else None
 
     def planned_steps():
         if args.minutes:  # from the speed so far (after warmup the schedule is flat until the last 20%)
@@ -337,6 +339,14 @@ def main():
         log.write(json.dumps(rec) + "\n")
         log.flush()
 
+    def flush_largest():
+        nonlocal buffered, buffered_bytes
+        key = max(buckets, key=lambda k: len(buckets[k]))
+        batch = buckets.pop(key)
+        buffered -= len(batch)
+        buffered_bytes -= sum(image.numel() for image, _ in batch)
+        train_on(batch)
+
     exhausted = True
     for row in stream(args.dataset, args.split, args.max_bytes, downloaded, skip_rows=rows):
         rows += 1
@@ -344,25 +354,31 @@ def main():
         if len(val) < args.val_size:  # the first rows are held out for validation, never trained on
             text, pool = encoder([captions_of(row)[0]])
             val.append((to_model_range(x), text, pool))
+            if len(val) == args.val_size:
+                buffer_byte_limit = memory_buffer_budget(resource_budget.fraction)
             continue
         if (args.limit_images and images_done + buffered >= args.limit_images) or (
                 args.minutes and time.time() - start >= args.minutes * 60):
             exhausted = False
             break
+        image_bytes = x.numel()
+        while buffered and buffer_byte_limit and buffered_bytes + image_bytes > buffer_byte_limit:
+            flush_largest()
         bucket = buckets.setdefault(tuple(x.shape[-2:]), [])
         bucket.append((x, rng.choice(captions_of(row))))
         buffered += 1
+        buffered_bytes += image_bytes
         if len(bucket) == args.batch:
-            buffered -= len(bucket)
-            train_on(buckets.pop(tuple(x.shape[-2:])))
-        elif buffered >= args.buffer:  # flush the largest partial size, so memory stays bounded
-            key = max(buckets, key=lambda k: len(buckets[k]))
-            batch = buckets.pop(key)
+            batch = buckets.pop(tuple(x.shape[-2:]))
             buffered -= len(batch)
+            buffered_bytes -= sum(image.numel() for image, _ in batch)
             train_on(batch)
+        elif buffered >= args.buffer or (buffer_byte_limit and buffered_bytes >= buffer_byte_limit):
+            flush_largest()
     for key in sorted(buckets, key=lambda k: -len(buckets[k])):  # the leftovers: every image is trained once
         batch = buckets.pop(key)
         buffered -= len(batch)
+        buffered_bytes -= sum(image.numel() for image, _ in batch)
         train_on(batch)
     report(final=True)
     print(json.dumps(dict(stopped="byte budget or end of data" if exhausted else "image or time limit",

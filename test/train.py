@@ -24,6 +24,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffConfig, HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.optimization_hydrodiff import build_optimizers, lr_factor, set_lr_factor  # noqa: E402
+from hydrodiff.resources import configure_torch_resources  # noqa: E402
 
 
 def parse_value(v: str):
@@ -87,12 +88,12 @@ def main():
     ap.add_argument("--extra-ema", type=float, nargs="*", default=[], help="more EMA decays, saved as ema_<decay>")
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--save-every", type=int, default=250, help="full training state for resuming after an interruption")
-    ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", default=None, help="checkpoint dir to continue from (weights only)")
     args = ap.parse_args()
 
-    torch.set_num_threads(args.threads)
+    configure_torch_resources(torch, args.threads)
     torch.manual_seed(args.seed)
     os.makedirs(args.out, exist_ok=True)
     overrides = dict(kv.split("=", 1) for kv in args.set)

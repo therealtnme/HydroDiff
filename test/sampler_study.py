@@ -16,6 +16,9 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from hydrodiff.resources import split_worker_budget  # noqa: E402
+
 
 def run(spec: str, args) -> dict | None:
     name, _, gen = spec.partition(":")
@@ -23,14 +26,16 @@ def run(spec: str, args) -> dict | None:
     gen = " ".join(kv for kv in gen.split() if not kv.startswith("seed="))
     cmd = [
         sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "evaluate.py"),
-        "--ckpt", args.ckpt, "--n", str(args.n), "--threads", str(args.threads), "--tag", name.strip(),
+        "--ckpt", args.ckpt, "--n", str(args.n), "--threads", str(args.worker_threads), "--tag", name.strip(),
         "--results", args.results, "--seed", seed[0] if seed else "0", "--eval-id", args.eval_id, "--gen", *gen.split(),
     ]
     if args.model_id:
         cmd.extend(["--model-id", args.model_id])
     if args.compare:
         cmd.append("--compare")
-    out = subprocess.run(cmd, capture_output=True, text=True)
+    env = os.environ.copy()
+    env["HYDRODIFF_RESOURCE_FRACTION"] = str(args.worker_fraction)
+    out = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if out.returncode:
         print(f"[{name}] failed:\n{out.stderr[-2000:]}", flush=True)
         return None
@@ -51,12 +56,20 @@ def main():
     ap.add_argument("--model-id", default=None, help="path-free checkpoint label used in the result log")
     ap.add_argument("--eval-id", default="default", help="opaque data/reference label stored in the result log")
     ap.add_argument("--n", type=int, default=5000)
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound per worker")
     ap.add_argument("--results", required=True)
     ap.add_argument("--compare", action="store_true")
     ap.add_argument("specs", nargs="+")
     args = ap.parse_args()
+
+    try:
+        worker_budget = split_worker_budget(args.workers, args.threads)
+    except ValueError as exc:
+        ap.error(str(exc))
+    args.workers = worker_budget.workers
+    args.worker_threads = worker_budget.threads_per_worker
+    args.worker_fraction = worker_budget.fraction_per_worker
 
     done = set()
     if os.path.exists(args.results):

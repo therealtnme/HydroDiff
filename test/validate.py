@@ -21,6 +21,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import patchify  # noqa: E402
+from hydrodiff.resources import configure_torch_resources  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from train import load_images, to_model_range  # noqa: E402
@@ -69,9 +70,9 @@ def main():
     ap.add_argument("ckpts", nargs="+")
     ap.add_argument("--val-data", default="/home/user/data/cifar10_test.npz")
     ap.add_argument("--val-size", type=int, default=1000)
-    ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
     args = ap.parse_args()
-    torch.set_num_threads(args.threads)
+    configure_torch_resources(torch, args.threads)
     images, labels = load_images(args.val_data)
     images, labels = images[: args.val_size], labels[: args.val_size]
     for ckpt in args.ckpts:

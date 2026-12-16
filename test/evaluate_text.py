@@ -25,6 +25,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff.pipeline_hydrodiff import HydroDiffPipeline, pil_to_tensor, tensor_to_pil  # noqa: E402
+from hydrodiff.resources import configure_torch_resources  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from train_stream import captions_of, parse_value, stream  # noqa: E402
@@ -83,10 +84,10 @@ def main():
     ap.add_argument("--max-side", type=int, default=0, help="generate at most this long a side (0: native size)")
     ap.add_argument("--gen", nargs="*", default=[])
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
     ap.add_argument("--grid", default=None)
     args = ap.parse_args()
-    torch.set_num_threads(args.threads)
+    configure_torch_resources(torch, args.threads)
     from transformers import CLIPModel, CLIPProcessor
 
     from hydrodiff import HydroDiffForImageGeneration

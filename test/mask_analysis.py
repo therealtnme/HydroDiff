@@ -24,6 +24,7 @@ from scipy.stats import spearmanr
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hydrodiff import HydroDiffForImageGeneration  # noqa: E402
 from hydrodiff.modeling_hydrodiff import patchify  # noqa: E402
+from hydrodiff.resources import configure_torch_resources  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from train import load_images, to_model_range  # noqa: E402
@@ -86,9 +87,9 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--figure", default=None)
     ap.add_argument("--n", type=int, default=500)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=None, help="upper bound; defaults to half the available CPU threads")
     args = ap.parse_args()
-    torch.set_num_threads(args.threads)
+    configure_torch_resources(torch, args.threads)
     model = HydroDiffForImageGeneration.from_pretrained(args.ckpt).eval()
     images, labels = load_images("/home/user/data/cifar10_test.npz")
     result = {"ckpt": args.ckpt, **correlation(model, images[: args.n], labels[: args.n])}

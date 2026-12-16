@@ -860,3 +860,13 @@ Two agents reviewed and tested the first version. Every training result in this 
 | FID crashed on SciPy 1.18 | `sqrtm(disp=...)` was removed | plain `sqrtm` with the finiteness fallback |
 | `--compare` baseline was not dense | `reuse` stayed on | baseline keeps only `steps`, `solver`, `guidance_scale` |
 | `evaluate.py --no-fid` dropped its result (found later by a remote sub-agent) | timing runs were not written to `--results` | the result is written in both paths |
+
+### Resource budget follow-up (2026-12-15)
+
+`hydrodiff/resources.py` applies a portable half-resource policy to CLI CPU threads, supported PyTorch accelerator
+allocators, concurrent sampler workers, and streamed image buffers. This is a systems guardrail, not evidence of
+better image quality. The cap does not cover all OS/library allocations; buffers also have a one-image minimum. New
+research directions: VideoJAM's joint appearance-motion representation suggests testing a motion-aware auxiliary loss
+without adding model width; step-by-step verifier/reward work suggests measuring object/count correctness and pairwise
+human preference instead of trusting a single aesthetic score. Both are hypotheses for HydroDiff until evaluated on
+matched seeds and held-out data. [VideoJAM](https://arxiv.org/abs/2502.02492) [Verify and Reinforce](https://openaccess.thecvf.com/content/CVPR2025/papers/Zhang_Lets_Verify_and_Reinforce_Image_Generation_Step_by_Step_CVPR_2025_paper.pdf)
